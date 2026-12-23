@@ -1,0 +1,63 @@
+{% extends "base.html.j2" %}
+{% set asset_prefix = "../" %}
+
+{% block title %}AImorning · {{ report.date }}{% endblock %}
+
+{% block content %}
+<h1>AImorning · {{ report.date }}</h1>
+<div class="meta">
+  共 {{ report.total_items }} 条 · 一手/分析占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}%
+</div>
+
+{% if report.brief %}
+<section class="brief">
+  <strong>今日速览</strong>
+  <ul>
+    {% for line in report.brief %}
+    <li>{{ line }}</li>
+    {% endfor %}
+  </ul>
+</section>
+{% endif %}
+
+{% for section_title, items in [('AI', report.ai_items), ('科技创新', report.tech_items), ('GitHub', report.github_items)] %}
+  {% if items %}
+  <h2>{{ section_title }}</h2>
+    {% for item in items %}
+    <article class="item">
+      <h3>{{ item.display_title }}</h3>
+      <div class="meta">
+        <span class="badge">{{ item.source_type }}</span>
+        {% if item.evolution_badge %}<span class="badge">{{ item.evolution_badge }}</span>{% endif %}
+        {% if item.is_supplement %}<span class="badge">补位</span>{% endif %}
+        来源：{{ item.source_name }} · {{ item.published_at_display }}
+      </div>
+      <p>{{ item.summary }}</p>
+      <p><strong>为什么值得看：</strong>{{ item.why }}</p>
+      {% if item.tags %}
+      <div style="margin-bottom:8px;">
+        {% for tag in item.tags %}<span class="tag">#{{ tag }}</span>{% endfor %}
+      </div>
+      {% endif %}
+      <div><a href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">查看原文 →</a></div>
+    </article>
+    {% endfor %}
+  {% endif %}
+{% endfor %}
+
+{% if report.trend_text %}
+<h2>趋势观察</h2>
+<p>{{ report.trend_text }}</p>
+{% endif %}
+
+{% if report.health %}
+<footer class="health-bar">
+  <div>
+    系统状态：{{ report.health.status_label }} · 信源 {{ report.health.sources_ok }}/{{ report.health.sources_total }} · 入选 {{ report.total_items }} · 一手占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}% · 审校修正 {{ report.health.critic_fixes }} · 耗时 {{ report.health.elapsed_seconds }}s
+  </div>
+  {% if report.health.warnings %}
+  <div class="health-warn">信源提醒：{{ report.health.warnings | join('；') }}</div>
+  {% endif %}
+</footer>
+{% endif %}
+{% endblock %}

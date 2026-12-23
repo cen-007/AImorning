@@ -1,0 +1,93 @@
+:root {
+  --bg: #f6f7f9;
+  --surface: #ffffff;
+  --text: #1f2328;
+  --muted: #6b7280;
+  --border: #e5e7eb;
+  --accent: #2563eb;
+  --badge-bg: #eef2ff;
+  --badge-fg: #3730a3;
+  --warn-fg: #b45309;
+  --max-w: 720px;
+}
+
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0f1115;
+    --surface: #171a21;
+    --text: #e6edf3;
+    --muted: #8b949e;
+    --border: #2a2f3a;
+    --accent: #60a5fa;
+    --badge-bg: #1e293b;
+    --badge-fg: #93c5fd;
+    --warn-fg: #fbbf24;
+  }
+}
+
+* { box-sizing: border-box; }
+body {
+  margin: 0;
+  padding: 16px;
+  background: var(--bg);
+  color: var(--text);
+  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  line-height: 1.68;
+}
+.shell { max-width: var(--max-w); margin: 0 auto; }
+.site-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 14px;
+  padding: 0 4px;
+}
+.brand { font-size: 18px; font-weight: 700; color: var(--text); text-decoration: none; }
+.site-nav { display: flex; gap: 14px; font-size: 13px; }
+.site-nav a { color: var(--muted); text-decoration: none; }
+.site-nav a:hover { color: var(--accent); }
+.card {
+  background: var(--surface);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 24px 22px;
+}
+h1 { margin: 0 0 8px; font-size: 22px; line-height: 1.3; }
+h2 { margin: 26px 0 12px; padding-bottom: 6px; border-bottom: 1px solid var(--border); font-size: 18px; }
+h3 { margin: 0 0 6px; font-size: 15px; line-height: 1.45; }
+.meta { font-size: 13px; color: var(--muted); margin-bottom: 16px; }
+.brief {
+  background: color-mix(in srgb, var(--accent) 6%, var(--surface));
+  border-left: 3px solid var(--accent);
+  padding: 12px 14px;
+  border-radius: 4px;
+  margin-bottom: 20px;
+}
+.item { margin-bottom: 18px; padding-bottom: 16px; border-bottom: 1px dashed var(--border); }
+.badge {
+  display: inline-block;
+  font-size: 12px;
+  padding: 1px 6px;
+  border-radius: 4px;
+  background: var(--badge-bg);
+  color: var(--badge-fg);
+  margin-right: 4px;
+}
+.tag {
+  display: inline-block;
+  font-size: 11px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid var(--border);
+  color: var(--muted);
+  margin-right: 4px;
+}
+.health-bar {
+  margin-top: 24px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 12px;
+  color: var(--muted);
+}
+.health-warn { margin-top: 4px; color: var(--warn-fg); }
+a { color: var(--accent); }

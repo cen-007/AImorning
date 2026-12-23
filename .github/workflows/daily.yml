@@ -1,0 +1,229 @@
+name: AImorning Daily
+
+on:
+  schedule:
+    # 06:47 Asia/Shanghai (避开整点/10分拥堵峰，天然命中 DeepSeek Off-Peak 低谷价)
+    - cron: '47 22 * * *'
+  workflow_dispatch:
+    inputs:
+      dry_run:
+        description: 'Dry run（仅输出到 out/ artifact，不提交、不发信）'
+        type: boolean
+        default: true
+      stage:
+        description: '执行阶段（支持故障后单阶段零成本重放）'
+        type: choice
+        default: full
+        options:
+          - full
+          - render_publish
+          - deliver_only
+      date:
+        description: '指定日期 YYYY-MM-DD（留空取 Asia/Shanghai 当天）'
+        type: string
+        default: ''
+      force:
+        description: '忽略当日幂等记录强制重跑（仅手动触发有效）'
+        type: boolean
+        default: false
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: aimorning-daily
+  cancel-in-progress: false
+
+jobs:
+  # 阶段 1：生成成稿快照、事件日志、渲染 site/ 并先提交归档（保证 Pages 零 404）
+  generate_and_archive:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    outputs:
+      publish_pages: ${{ steps.run_generate.outputs.publish_pages }}
+      should_deliver: ${{ steps.run_generate.outputs.should_deliver }}
+      target_date: ${{ steps.run_generate.outputs.target_date }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -e ".[dev]"
+
+      - name: Run offline unit tests
+        run: pytest -q
+
+      - name: Run generation & rendering stage
+        id: run_generate
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TARGET_DATE="${{ inputs.date }}"
+          if [ -z "$TARGET_DATE" ]; then
+            TARGET_DATE=$(TZ=Asia/Shanghai date +%Y-%m-%d)
+          fi
+          echo "target_date=${TARGET_DATE}" >> "$GITHUB_OUTPUT"
+
+          STAGE="${{ inputs.stage || 'full' }}"
+          IS_DRY="${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}"
+
+          if [ "$IS_DRY" = "true" ]; then
+            python -m aimorning run --dry-run --date "$TARGET_DATE"
+            echo "publish_pages=false" >> "$GITHUB_OUTPUT"
+            echo "should_deliver=false" >> "$GITHUB_OUTPUT"
+          elif [ "$STAGE" = "deliver_only" ]; then
+            echo "Skipping generation/render for deliver_only replay"
+            echo "publish_pages=false" >> "$GITHUB_OUTPUT"
+            echo "should_deliver=true" >> "$GITHUB_OUTPUT"
+          elif [ "$STAGE" = "render_publish" ]; then
+            python -m aimorning run --stage render --date "$TARGET_DATE"
+            echo "publish_pages=true" >> "$GITHUB_OUTPUT"
+            echo "should_deliver=false" >> "$GITHUB_OUTPUT"
+          else
+            EXTRA_ARGS=""
+            if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
+              EXTRA_ARGS="--force"
+            fi
+            python -m aimorning run --stage generate --date "$TARGET_DATE" $EXTRA_ARGS
+            python -m aimorning run --stage render --date "$TARGET_DATE"
+            echo "publish_pages=true" >> "$GITHUB_OUTPUT"
+            echo "should_deliver=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload dry-run artifacts
+        if: steps.run_generate.outputs.publish_pages == 'false' && steps.run_generate.outputs.should_deliver == 'false' && always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: aimorning-dry-run-${{ github.run_id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: ignore
+
+      - name: Commit archive, events, and projected state (site/ is never committed)
+        if: steps.run_generate.outputs.publish_pages == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add archive events state
+          if ! git diff --cached --quiet; then
+            git pull --rebase origin main
+            git commit -m "chore: generate daily ${{ steps.run_generate.outputs.target_date }}"
+            git push origin HEAD:main
+          fi
+
+      - name: Configure Pages
+        if: steps.run_generate.outputs.publish_pages == 'true'
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        if: steps.run_generate.outputs.publish_pages == 'true'
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: site
+
+  # 阶段 2：先部署 Pages，保证用户收到邮件/微信点开链接零 404
+  deploy_pages:
+    needs: generate_and_archive
+    if: needs.generate_and_archive.outputs.publish_pages == 'true'
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
+
+  # 阶段 3：Pages 上线后再发信/补发，并追加 delivery 事件与 Ping 死人开关
+  deliver:
+    needs: [generate_and_archive, deploy_pages]
+    if: always() && needs.generate_and_archive.result == 'success' && (needs.deploy_pages.result == 'success' || needs.deploy_pages.result == 'skipped') && needs.generate_and_archive.outputs.should_deliver == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout latest main
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -e "."
+
+      - name: Deliver email (or fallback PushPlus) and ping heartbeat
+        env:
+          QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER }}
+          QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}
+          QQ_SMTP_HOST: ${{ secrets.QQ_SMTP_HOST }}
+          QQ_SMTP_PORT: ${{ secrets.QQ_SMTP_PORT }}
+          MAIL_TO: ${{ secrets.MAIL_TO }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          EXTRA_ARGS=""
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.force }}" = "true" ]; then
+            EXTRA_ARGS="--force"
+          fi
+          python -m aimorning run --stage deliver --date "${{ needs.generate_and_archive.outputs.target_date }}" $EXTRA_ARGS
+
+      - name: Commit delivery events and updated sent state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add events state
+          if ! git diff --cached --quiet; then
+            git pull --rebase origin main
+            git commit -m "chore: record delivery ${{ needs.generate_and_archive.outputs.target_date }}"
+            git push origin HEAD:main
+          fi
+
+  notify_failure:
+    needs: [generate_and_archive, deploy_pages, deliver]
+    if: failure() && (github.event_name == 'schedule' || inputs.dry_run == false)
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ping Healthchecks fail endpoint
+        if: ${{ secrets.HEALTHCHECKS_PING_URL != '' }}
+        run: curl -fsS -m 10 --retry 2 "${{ secrets.HEALTHCHECKS_PING_URL }}/fail" || true
+
+      - name: Send PushPlus failure alert
+        if: ${{ secrets.PUSHPLUS_TOKEN != '' }}
+        env:
+          PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          python - <<'PY'
+          import json, os, urllib.request
+          payload = {
+              "token": os.environ["PUSHPLUS_TOKEN"],
+              "title": "AImorning 今日任务失败告警",
+              "content": f"GitHub Actions 运行失败，请检查日志或触发单阶段重放：\n\n[查看运行记录]({os.environ['RUN_URL']})",
+              "template": "markdown",
+          }
+          req = urllib.request.Request(
+              "https://www.pushplus.plus/send",
+              data=json.dumps(payload).encode("utf-8"),
+              headers={"Content-Type": "application/json"},
+              method="POST",
+          )
+          with urllib.request.urlopen(req, timeout=15) as resp:
+              print("PushPlus alert status:", resp.status)
+          PY

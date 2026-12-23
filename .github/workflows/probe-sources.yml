@@ -1,0 +1,48 @@
+name: AImorning Weekly Source Probe
+
+on:
+  schedule:
+    # 每周日 10:13 Asia/Shanghai（02:13 UTC）巡检全部 primary + backup 信源
+    - cron: '13 2 * * 0'
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: '指定探测批次（留空探测全部 primary + backup）'
+        type: string
+        default: ''
+
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -e "."
+
+      - name: Probe configured sources in Actions network
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          if [ -n "${{ inputs.batch }}" ]; then
+            python -m aimorning collect --batch "${{ inputs.batch }}" --out out
+          else
+            python -m aimorning collect --out out
+          fi
+
+      - name: Upload probe report
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: source-probe-${{ github.run_id }}
+          path: out/
+          retention-days: 14
+          if-no-files-found: ignore

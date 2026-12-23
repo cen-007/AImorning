@@ -236,7 +236,8 @@ AImorning/
   out/                   # dry-run 输出，不提交
   docs/v1-spec.md
   docs/sources-v1.md
-  HANDOFF.md
+  docs/research-notes.md
+  decisions/
   README.md
   WORKLOG.md
   tests/

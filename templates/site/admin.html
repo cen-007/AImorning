@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>AImorning · 电脑端配置台（纯静态）</title>
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <a class="brand" href="index.html">AImorning 配置台</a>
+      <nav class="site-nav"><a href="index.html">返回首页</a></nav>
+    </header>
+    <main class="card">
+      <h1>配置台（GitHub API 直写 · 零服务器）</h1>
+      <p class="meta">PAT 仅保存在当前浏览器 localStorage，绝不上传第三方。未填 PAT 时为只读模式。</p>
+
+      <div style="display:grid;gap:10px;margin-bottom:18px;">
+        <label>GitHub 仓库（owner/repo）：<input id="repo" value="cen-007/AImorning" style="width:100%;padding:6px;"></label>
+        <label>Fine-Grained PAT（仅需单仓库 Contents:RW + Actions:W）：<input id="pat" type="password" placeholder="github_pat_..." style="width:100%;padding:6px;"></label>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;">
+          <button id="savePatBtn" type="button">保存 PAT 到本机浏览器</button>
+          <button id="loadBtn" type="button">从仓库加载配置</button>
+          <button id="dispatchBtn" type="button">触发一次 Dry-Run</button>
+        </div>
+      </div>
+
+      <h2>1. 个人关键词（config/keywords.yaml）</h2>
+      <textarea id="keywordsEditor" rows="10" style="width:100%;font-family:monospace;"></textarea>
+      <button data-file="config/keywords.yaml" data-editor="keywordsEditor" class="saveFileBtn" type="button">保存 keywords.yaml 到仓库</button>
+
+      <h2>2. 模型与系统参数（config/settings.yaml）</h2>
+      <textarea id="settingsEditor" rows="12" style="width:100%;font-family:monospace;"></textarea>
+      <button data-file="config/settings.yaml" data-editor="settingsEditor" class="saveFileBtn" type="button">保存 settings.yaml 到仓库</button>
+
+      <h2>3. 信源启停与主备池（config/sources.yaml）</h2>
+      <textarea id="sourcesEditor" rows="12" style="width:100%;font-family:monospace;"></textarea>
+      <button data-file="config/sources.yaml" data-editor="sourcesEditor" class="saveFileBtn" type="button">保存 sources.yaml 到仓库</button>
+
+      <pre id="status" class="health-bar" style="white-space:pre-wrap;">就绪：点击「从仓库加载配置」读取当前 YAML。</pre>
+    </main>
+  </div>
+  <script>
+    const shaMap = {};
+    const $ = (id) => document.getElementById(id);
+    const log = (msg) => { $("status").textContent = `[${new Date().toLocaleTimeString()}] ${msg}`; };
+    $("pat").value = localStorage.getItem("aimorning_pat") || "";
+
+    $("savePatBtn").onclick = () => {
+      localStorage.setItem("aimorning_pat", $("pat").value.trim());
+      log("PAT 已保存到本机浏览器 localStorage。");
+    };
+
+    function authHeaders() {
+      const h = { "Accept": "application/vnd.github+json" };
+      const pat = $("pat").value.trim();
+      if (pat) h["Authorization"] = `Bearer ${pat}`;
+      return h;
+    }
+
+    async function loadFile(path, editorId) {
+      const repo = $("repo").value.trim();
+      const res = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, { headers: authHeaders() });
+      if (!res.ok) throw new Error(`${path} 读取失败: HTTP ${res.status}`);
+      const data = await res.json();
+      shaMap[path] = data.sha;
+      const bytes = Uint8Array.from(atob(data.content.replace(/\n/g, "")), c => c.charCodeAt(0));
+      $(editorId).value = new TextDecoder("utf-8").decode(bytes);
+    }
+
+    $("loadBtn").onclick = async () => {
+      try {
+        await Promise.all([
+          loadFile("config/keywords.yaml", "keywordsEditor"),
+          loadFile("config/settings.yaml", "settingsEditor"),
+          loadFile("config/sources.yaml", "sourcesEditor"),
+        ]);
+        log("已从仓库加载全部 3 份配置文件（原始注释已完整保留）。");
+      } catch (err) { log(err.message); }
+    };
+
+    document.querySelectorAll(".saveFileBtn").forEach((btn) => {
+      btn.onclick = async () => {
+        const pat = $("pat").value.trim();
+        if (!pat) return log("请先填写 Fine-Grained PAT 后再保存。");
+        const path = btn.dataset.file;
+        const content = $(btn.dataset.editor).value;
+        const repo = $("repo").value.trim();
+        const encoded = btoa(String.fromCharCode(...new TextEncoder().encode(content)));
+        try {
+          const res = await fetch(`https://api.github.com/repos/${repo}/contents/${path}`, {
+            method: "PUT",
+            headers: { ...authHeaders(), "Content-Type": "application/json" },
+            body: JSON.stringify({ message: `config: update ${path} via admin`, content: encoded, sha: shaMap[path] }),
+          });
+          if (!res.ok) throw new Error(`${path} 保存失败: HTTP ${res.status}`);
+          const data = await res.json();
+          shaMap[path] = data.content.sha;
+          log(`${path} 已提交到仓库并触发 ci.yml 校验！`);
+        } catch (err) { log(err.message); }
+      };
+    });
+
+    $("dispatchBtn").onclick = async () => {
+      const pat = $("pat").value.trim();
+      if (!pat) return log("触发 Workflow 需要 Fine-Grained PAT（Actions: Write）。");
+      const repo = $("repo").value.trim();
+      try {
+        const res = await fetch(`https://api.github.com/repos/${repo}/actions/workflows/daily.yml/dispatches`, {
+          method: "POST",
+          headers: { ...authHeaders(), "Content-Type": "application/json" },
+          body: JSON.stringify({ ref: "main", inputs: { dry_run: true, stage: "full" } }),
+        });
+        if (!res.ok) throw new Error(`触发失败: HTTP ${res.status}`);
+        log("已触发 daily.yml (dry_run=true)，请稍后在 Actions 查看产物。");
+      } catch (err) { log(err.message); }
+    };
+  </script>
+</body>
+</html>

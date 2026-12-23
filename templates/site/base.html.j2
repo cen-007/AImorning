@@ -1,0 +1,26 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{% block title %}AImorning{% endblock %}</title>
+  <link rel="stylesheet" href="{{ asset_prefix | default('') }}style.css">
+  <link rel="alternate" type="application/atom+xml" title="AImorning Feed" href="{{ asset_prefix | default('') }}feed.xml">
+</head>
+<body>
+  <div class="shell">
+    <header class="site-header">
+      <a class="brand" href="{{ asset_prefix | default('') }}index.html">AImorning</a>
+      <nav class="site-nav">
+        <a href="{{ asset_prefix | default('') }}index.html">全部期数</a>
+        <a href="{{ asset_prefix | default('') }}topics.html">热点追踪</a>
+        <a href="{{ asset_prefix | default('') }}feed.xml">RSS</a>
+        <a href="{{ asset_prefix | default('') }}admin.html">配置台</a>
+      </nav>
+    </header>
+    <main class="card">
+      {% block content %}{% endblock %}
+    </main>
+  </div>
+</body>
+</html>

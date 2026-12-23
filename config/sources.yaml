@@ -1,0 +1,296 @@
+# AImorning v1.2 候选信源配置
+# 规则：
+# 1. 所有源在 GitHub Actions runner 实测验证通过前一律保持 enabled: false；
+# 2. role_tier: primary 为日常主力；backup 为同板块缺货时自动唤醒的替补池；
+# 3. expected_max_stale_days 用于新鲜度检测（防止 HTTP 200 但停更的“假活”节点）。
+
+sources:
+  # ==================== T1 官方一手 ====================
+  - id: openai_news
+    name: OpenAI News
+    batch: 1
+    role_tier: primary
+    tier: T1
+    weight: 1.0
+    section: ai
+    adapter: rss
+    url: https://openai.com/news/rss.xml
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 14
+    lang: en
+    verified_at: null
+
+  - id: deepmind_blog
+    name: Google DeepMind Blog
+    batch: 1
+    role_tier: primary
+    tier: T1
+    weight: 1.0
+    section: ai
+    adapter: rss
+    url: https://deepmind.google/blog/rss.xml
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 14
+    lang: en
+    verified_at: null
+
+  - id: huggingface_blog
+    name: Hugging Face Blog
+    batch: 1
+    role_tier: primary
+    tier: T1
+    weight: 1.0
+    section: ai
+    adapter: rss
+    url: https://huggingface.co/blog/feed.xml
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 10
+    lang: en
+    verified_at: null
+
+  - id: google_research
+    name: Google Research Blog
+    batch: 2
+    role_tier: primary
+    tier: T1
+    weight: 0.95
+    section: mixed
+    adapter: rss
+    url: https://research.google/blog/rss/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 14
+    lang: en
+    verified_at: null
+
+  - id: nature_news
+    name: Nature News
+    batch: 2
+    role_tier: primary
+    tier: T1
+    weight: 0.95
+    section: tech
+    adapter: rss
+    url: https://www.nature.com/nature.rss
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 7
+    lang: en
+    verified_at: null
+
+  # ==================== T2 分析 / 英文科技媒体 / 焦点雷达 ====================
+  - id: ars_technica
+    name: Ars Technica
+    batch: 1
+    role_tier: primary
+    tier: T2
+    weight: 0.9
+    section: mixed
+    adapter: rss
+    url: https://feeds.arstechnica.com/arstechnica/index
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 3
+    lang: en
+    verified_at: null
+
+  - id: mit_tech_review
+    name: MIT Technology Review
+    batch: 1
+    role_tier: primary
+    tier: T2
+    weight: 0.95
+    section: mixed
+    adapter: rss
+    url: https://www.technologyreview.com/feed/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 5
+    lang: en
+    verified_at: null
+
+  - id: simon_willison
+    name: Simon Willison's Weblog
+    batch: 2
+    role_tier: primary
+    tier: T2
+    weight: 0.95
+    section: ai
+    adapter: rss
+    url: https://simonwillison.net/atom/everything/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 7
+    lang: en
+    verified_at: null
+
+  - id: the_verge
+    name: The Verge
+    batch: 2
+    role_tier: primary
+    tier: T2
+    weight: 0.85
+    section: mixed
+    adapter: rss
+    url: https://www.theverge.com/rss/index.xml
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 3
+    lang: en
+    verified_at: null
+
+  - id: ieee_spectrum
+    name: IEEE Spectrum
+    batch: 2
+    role_tier: primary
+    tier: T2
+    weight: 0.9
+    section: tech
+    adapter: rss
+    url: https://spectrum.ieee.org/feeds/feed.rss
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 7
+    lang: en
+    verified_at: null
+
+  - id: quanta_magazine
+    name: Quanta Magazine
+    batch: 2
+    role_tier: primary
+    tier: T2
+    weight: 0.9
+    section: tech
+    adapter: rss
+    url: https://www.quantamagazine.org/feed/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 10
+    lang: en
+    verified_at: null
+
+  - id: techmeme
+    name: Techmeme
+    batch: 2
+    role_tier: primary
+    tier: T2
+    weight: 0.95
+    section: mixed
+    adapter: rss
+    url: https://www.techmeme.com/feed.xml
+    enabled: false
+    max_candidates: 10
+    expected_max_stale_days: 2
+    lang: en
+    verified_at: null
+    role: radar
+
+  # ==================== T3 社区信号 & GitHub ====================
+  - id: hacker_news
+    name: Hacker News
+    batch: 1
+    role_tier: primary
+    tier: T3
+    weight: 0.85
+    section: mixed
+    adapter: hn_algolia
+    url: https://hn.algolia.com/api/v1/search
+    enabled: false
+    max_candidates: 10
+    expected_max_stale_days: 2
+    lang: en
+    verified_at: null
+
+  - id: lobsters
+    name: Lobsters
+    batch: 2
+    role_tier: primary
+    tier: T3
+    weight: 0.85
+    section: mixed
+    adapter: rss
+    url: https://lobste.rs/rss
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 3
+    lang: en
+    verified_at: null
+
+  - id: hf_daily_papers
+    name: Hugging Face Daily Papers
+    batch: 1
+    role_tier: primary
+    tier: T3
+    weight: 0.85
+    section: ai
+    adapter: hf_daily_papers
+    url: https://huggingface.co/api/daily_papers
+    enabled: false
+    max_candidates: 8
+    expected_max_stale_days: 4
+    lang: en
+    verified_at: null
+
+  - id: github_trending
+    name: GitHub Trending
+    batch: 1
+    role_tier: primary
+    tier: T3
+    weight: 0.9
+    section: github
+    adapter: github_trending
+    url: https://github.com/trending
+    enabled: false
+    max_candidates: 10
+    expected_max_stale_days: 2
+    lang: en
+    verified_at: null
+
+  # ==================== 同板块自动替补池 (Backup Pool) ====================
+  - id: nvidia_ai_blog
+    name: NVIDIA AI Blog
+    batch: 2
+    role_tier: backup
+    tier: T1
+    weight: 0.9
+    section: ai
+    adapter: rss
+    url: https://blogs.nvidia.com/blog/category/deep-learning/feed/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 14
+    lang: en
+    verified_at: null
+
+  - id: techcrunch
+    name: TechCrunch
+    batch: 2
+    role_tier: backup
+    tier: T2
+    weight: 0.8
+    section: mixed
+    adapter: rss
+    url: https://techcrunch.com/feed/
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 3
+    lang: en
+    verified_at: null
+
+  - id: wired
+    name: Wired
+    batch: 2
+    role_tier: backup
+    tier: T2
+    weight: 0.8
+    section: tech
+    adapter: rss
+    url: https://www.wired.com/feed/rss
+    enabled: false
+    max_candidates: 5
+    expected_max_stale_days: 5
+    lang: en
+    verified_at: null

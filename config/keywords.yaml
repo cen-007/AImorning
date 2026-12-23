@@ -1,0 +1,30 @@
+# AImorning 个人关键词偏好配置（v1.2）
+# 语法理念借鉴 TrendRadar，零额外依赖，可直接由电脑端 admin.html 修改。
+
+version: 1
+
+# '+' 命中时在规则/排序阶段给予适度加分（默认 +0.35，封顶 5.0）
+boost:
+  - Agent
+  - DeepSeek
+  - 开源模型
+  - 端侧推理
+  - 芯片
+
+# '!' 命中时在确定性预筛阶段直接硬排除（大小写不敏感）
+exclude:
+  - cryptocurrency
+  - memecoin
+  - Web3 airdrop
+  - 币圈
+
+# 'track' 命中时强制纳入 state/topics.json 热点时间线追踪（即使单日仅 1 个源提及）
+track:
+  - DeepSeek
+  - OpenAI
+  - Anthropic
+  - Claude
+
+# '@' 单一核心主题（同一 event_cluster 或关键词簇）单日上限，防刷屏
+topic_max_items: 2
+boost_bonus: 0.35

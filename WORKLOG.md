@@ -23,3 +23,15 @@
 - 结论：保留原有产品需求，基于第二轮调研修订 v1.1：1）LLM 切换至 `deepseek-flash`（原 `deepseek-chat` 已于 2026-07-24 下线），改单次全局打分聚类 + 弹性字数验收 + 单编单审（Two-Pass Critic）；2）补齐「科技创新」核心信源（Ars/Verge 放宽全站 + MIT Tech Review + IEEE Spectrum + Nature/Quanta），接入 Techmeme 焦点雷达，放弃匿名必 403 的 Reddit 改用 Lobsters + HN，The Batch/Import AI 调为周更补充源；3）新增 Enrich 二段正文/README 补全（引入 `trafilatura` + GitHub REST API）防摘要幻觉；4）主邮件抽象 `EmailProvider`（默认 QQ SMTP，预留 Resend 免域名切换），PushPlus 补发改为 1 条速览+目录+Pages 链接（避开 5 req/min 限频）；5）新增四层免运维自查（文末健康条 + `if: failure()` 微信告警 + Healthchecks.io 死人开关 + `state/health.json`）；6）`site/` 不提交 git、cron 改为 `47 22 * * *`（06:47 CST）、改为先用首批 8 源最快出样刊的敏捷节奏。
 - 产出：同步更新 `docs/v1-spec.md`、`docs/sources-v1.md`、`decisions/2026-12-22-v1技术选型.md`、`README.md`、`HANDOFF.md`、`WORKLOG.md` 与 Obsidian vault 权威项目日志。
 - 状态：v1.1 规格与选型定稿，等待按敏捷路线启动 M0 + 首批 8 源样刊闭环。
+
+## 2026-12-23 22:08 · 首次 Push、M0 骨架搭建与 HANDOFF 持久化消除拉平
+- 结论：1）已将 v1.1 文档修订提交（`2bc4ccf`）并 push 至 `origin/main`；2）搭建完整 M0 骨架（`pyproject.toml`、`config/settings.yaml`、`config/sources.yaml`、`src/aimorning/`、`templates/`、`.github/workflows/daily.yml`、`tests/test_m0_skeleton.py`），8 项离线单测 0.19s 全通过；3）新增 `decisions/2026-12-23-v1.1二轮对齐.md`（ADR-0002，同步 Obsidian `agents/decisions/`）与 `docs/research-notes.md`；4）将原 `HANDOFF.md` 归档留底至 `D:\agent-data\Obsidian\_archive\aimorning\2026-12\HANDOFF-2026-12-23.md` 并从工作区消除拉平，项目入口统一至 `README.md`、`docs/`、`decisions/`、`WORKLOG.md`。
+- 产出：M0 全套骨架与测试、`decisions/2026-12-23-v1.1二轮对齐.md`、`docs/research-notes.md`、更新 `AGENTS.md`/`README.md`/`WORKLOG.md` 及 Obsidian 决策/归档/工作区登记页。
+- 坑：Windows 沙箱内写 `.git/index.lock` 报 Permission denied（需 BypassSandbox 执行 git 写操作）；本机 Python 为 3.10.2，`subprocess` 传精简 `env` 会丢 `SYSTEMROOT` 触发 `_Py_HashRandomization_Init`（已改 `{**os.environ, ...}` 修复，并确保 `pyproject.toml` 兼容 `>=3.10` + `tzdata` 回退）。
+- 状态：完成；等待用户检阅 M0 骨架后决定是否提交推送并启动 M1+M2 首批 8 源样刊闭环。
+
+## 2026-12-23 23:15 · v1.2 M0 强化与独立评估预备包
+- 结论：完成 v1.2 骨架强化（三轨 CI/CD `ci/daily/probe-sources.yml`、`event_store.py` 轻量 JSONL 事件溯源与投影重建、`keywords.py` 个人偏好引擎、主备信源池与停更阈值配置、邮件模板 `email.html.j2` 与独立网页主题 `templates/site/` 解耦含 `topics/feed.xml/admin.html`），并撰写不粉饰的 `docs/review-prep.md` 主动暴露 7 项潜在风险与过度设计隐患，供用户新开对话独立评估。
+- 产出：新增 `event_store.py`、`keywords.py`、`config/keywords.yaml`、`templates/email.html.j2`、`templates/site/*`、`ci.yml`、`probe-sources.yml`、`docs/review-prep.md`；更新 `settings.yaml`、`sources.yaml`、`daily.yml`、`models.py`、`cli.py`、`pipeline.py`、`tests/test_m0_skeleton.py`、ADR-0002、`README.md`、`AGENTS.md` 与双端日志。
+- 坑：尚未做任何真实联网实测，且引入事件溯源/三轨 CI/admin.html 后存在架构膨胀嫌疑，已全部如实写入 `docs/review-prep.md` 供第三方评审裁剪。
+- 状态：完成；等待用户新开对话评估后再决定裁剪/提交与开工。

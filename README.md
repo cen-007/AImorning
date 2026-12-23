@@ -10,19 +10,64 @@
 
 ## 当前状态（2026-12-23）
 
-- v1.1 规格、信源矩阵与 ADR-0001 已完成第二轮调研修订
-- 代码尚未初始化
-- 下一步按敏捷节奏从 [HANDOFF.md](HANDOFF.md) 开始：先搭 M0 骨架 + 首批 8 个最稳源跑出第一份真实样刊
+- **v1.2 架构强化完成（待新对话独立评估）**：已落地三轨 CI/CD、JSONL 事件溯源、个人关键词规则、主备信源配置、邮件/网页模板彻底解耦与纯静态 `admin.html` 雏形
+- **离线验证通过**：M0 骨架及 Golden 模板门禁测试全绿；**尚未编写真实网络抓取/LLM/发信代码，尚未实测**
+- **下一步**：先基于 [docs/review-prep.md](docs/review-prep.md) 在新对话做一次不粉饰的独立架构评估与必要裁剪，再启动首批 8 源实测
 
 ## 文档
 
 | 文档 | 用途 |
 |---|---|
-| [HANDOFF.md](HANDOFF.md) | 会话交接：当前状态、下一步、Secrets、红线 |
-| [docs/v1-spec.md](docs/v1-spec.md) | v1 冻结规格：目标、流程、输出、验收 |
-| [docs/sources-v1.md](docs/sources-v1.md) | v1 候选信源与 M1 验证清单 |
-| [decisions/2026-12-22-v1技术选型.md](decisions/2026-12-22-v1技术选型.md) | v1 技术选型（ADR-0001）：运行时、依赖、模块、LLM 契约、CI、测试 |
-| [WORKLOG.md](WORKLOG.md) | 工作日志（共享 vault 项目日志页的普通镜像；Windows 软链需管理员权限，已回退） |
+| [docs/review-prep.md](docs/review-prep.md) | **独立评估预备包（坦诚版）**：真实进度、7 大待拷打风险与新对话评审 Prompt |
+| [docs/v1-spec.md](docs/v1-spec.md) | v1 规格基线：目标、流水线、输出、四层自查、Secrets 与验收 |
+| [docs/sources-v1.md](docs/sources-v1.md) | 核心信源矩阵（含首批 8 个敏捷源与备选池）与验证清单 |
+| [docs/research-notes.md](docs/research-notes.md) | 第一轮竞品底稿、第二轮实证调研要点与不可逾越红线 |
+| [decisions/2026-12-22-v1技术选型.md](decisions/2026-12-22-v1技术选型.md) | ADR-0001：运行时、依赖、模块、LLM/Enrich/Critic 契约与测试 |
+| [decisions/2026-12-23-v1.1二轮对齐.md](decisions/2026-12-23-v1.1二轮对齐.md) | ADR-0002：二轮调研痛点、用户决策、v1.2 强化补充与否决方案 |
+| [WORKLOG.md](WORKLOG.md) | 工作日志（共享 vault 项目日志页的普通镜像；权威实体在 Obsidian vault） |
+
+## M0 骨架速览（v1.2）
+
+```text
+AImorning/
+  pyproject.toml                  # 6 个运行时依赖（含 trafilatura）+ pytest
+  .env.example / .gitignore
+  config/
+    settings.yaml                 # LLM 分层路由 / 配额 / 三级容错 / 热点 / 冷热分层 / 交付
+    sources.yaml                  # primary (16) + backup (3)，含 expected_max_stale_days
+    keywords.yaml                 # 个人偏好规则（+ 加权 / ! 排除 / track 追踪 / @ 上限）
+  src/aimorning/
+    __main__.py  cli.py           # run --stage / collect / rebuild-state / trace
+    models.py                     # 强契约序列化（schema_version / tags / evolution_badge）
+    event_store.py                # Append-Only JSONL 事件溯源 + 坏行容错 + 状态投影重建
+    keywords.py                   # 个人关键词规则引擎
+    envfile.py  logging_setup.py  # 零依赖 .env 解析 + 敏感凭据自动脱敏
+    normalize.py  state.py        # URL/标题归一 / 原子 JSON / 幂等 / 7 日信源体检
+    pipeline.py                   # v1.2 分阶段编排骨架（待 M1+M2 接入真实实现）
+    prompts/                      # score.md / write.md / critic.md
+  templates/
+    email.html.j2                 # 保守邮件专用内联模板（<100KB，与网页解耦）
+    site/                         # 独立网页主题：base/post/index/topics/feed.xml/style.css/admin.html
+  .github/workflows/
+    ci.yml                        # Push/PR 门禁（YAML + 单测 + Golden 模板 + 密钥扫描）
+    daily.yml                     # 06:47 CST 发布（先 Pages 后发信 + 分阶段重放 + failure 告警）
+    probe-sources.yml             # 每周日全量信源巡检
+  tests/test_m0_skeleton.py       # 离线单测 + 事件溯源/坏行/Golden 模板门禁测试
+```
+
+### 本地快速验证（离线）
+
+```powershell
+# 查看 CLI 帮助
+$env:PYTHONPATH="src"; python -m aimorning --help
+
+# 运行 M0 离线单元测试（无需额外安装依赖即可跑通）
+python -m unittest discover -s tests -v
+
+# 安装完整开发依赖并运行 pytest（进入 M1+M2 开发时）
+pip install -e ".[dev]"
+pytest -q
+```
 
 ## v1.1 速览
 

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<feed xmlns="http://www.w3.org/2005/Atom">
+  <title>AImorning</title>
+  <subtitle>每天早上的中文 AI、科技创新与 GitHub 精选早报</subtitle>
+  <id>{{ site_base_url }}/feed.xml</id>
+  <link href="{{ site_base_url }}/feed.xml" rel="self"/>
+  <link href="{{ site_base_url }}/"/>
+  <updated>{{ updated_iso }}</updated>
+  {% for entry in entries %}
+  <entry>
+    <title>AImorning · {{ entry.date }}</title>
+    <id>{{ site_base_url }}/posts/{{ entry.date }}.html</id>
+    <link href="{{ site_base_url }}/posts/{{ entry.date }}.html"/>
+    <updated>{{ entry.updated_iso }}</updated>
+    <summary type="text">{{ entry.summary }}</summary>
+  </entry>
+  {% endfor %}
+</feed>
