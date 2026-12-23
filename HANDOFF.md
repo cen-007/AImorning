@@ -1,7 +1,7 @@
 # AImorning 会话交接
 
-- 交接时间：2026-12-22（Asia/Shanghai）
-- 上游会话：DSH 会话——需求澄清 → 竞品调研 → 方案 review → v1 冻结
+- 交接时间：2026-12-23（Asia/Shanghai）
+- 上游会话：2026-12-22 规格冻结 → 2026-12-23 第二轮调研、方案痛点审查与 v1.1 修订
 - 项目工作区：`E:\project\AImorning`
 - 目标读者：在这里继续工作的下一位代理 / 未来的维护者
 
@@ -14,9 +14,7 @@
 - 需求澄清：推送渠道、时间、条数、板块、存档、信源原则均已确认。
 - 竞品与开源调研：海外 newsletter、国内产品、InBrief/agents-watch、GitHub Trending 可靠性、B 站/GitHub 创作者生态。
 - 方案 review：结论是原计划偏重，v1 收敛为「精简深度版」。
-- v1 规格冻结：写入 `docs/v1-spec.md`。
-- 信源候选：写入 `docs/sources-v1.md`（**尚未逐项验证**）。
-- 会话交接：本文件、`README.md`、`AGENTS.md`、Obsidian 项目日志页、工作区登记。
+- v1.1 修订完成：同步更新 `docs/v1-spec.md`、`docs/sources-v1.md`、`decisions/2026-12-22-v1技术选型.md`、`README.md`、`HANDOFF.md` 与双端工作日志（修复模型 ID、补齐科技创新源、放弃 Reddit 改 Lobsters、加正文补全与单编单审、改 PushPlus 单条补发、加四层自查与敏捷节奏）。
 
 **尚未开始**
 
@@ -34,66 +32,58 @@
 - v2 的 B 站 UP 主 / GitHub 创作者最终名单；
 - 是否最终保留 T4 中文源启用（v1 默认关闭或低权重）。
 
-## 2. 已确定，不要重问
+## 2. 已确定，不要重问（v1.1）
 
-- 技术选型：`decisions/2026-12-22-v1技术选型.md`（ADR-0001，M0 按此执行）。
-- 渠道：QQ 邮箱主发；PushPlus 仅在 QQ 发送失败时补发全文，长文自动分片。
-- 时间：GitHub Actions 每天 07:10 CST（23:10 UTC）触发，目标 08:00 前收到，允许 ±20 分钟。
-- 模型：DeepSeek `deepseek-chat`，OpenAI 兼容接口。
+- 技术选型：`decisions/2026-12-22-v1技术选型.md`（ADR-0001 v1.1，M0 按此执行）。
+- 渠道：QQ 邮箱主发（代码层抽象 `EmailProvider`，预留 Resend 免域名直投本人可切换）；PushPlus 仅在主邮件失败时补发 **1 条精炼消息（速览 + 目录 + GitHub Pages 全文直达链接）**，避开 5 req/min 限频。
+- 时间：GitHub Actions 每天 06:47 CST（`47 22 * * *` UTC）触发，目标 08:00 前收到，允许 ±20 分钟；若延迟超标可零成本加 Cloudflare Workers Cron 调 `workflow_dispatch`。
+- 模型：DeepSeek `deepseek-flash`（可选 `deepseek-v4-pro` 审校），OpenAI 兼容接口；原 `deepseek-chat` 已于 2026-07-24 下线；利用 1M 上下文做单次全局打分聚类，06:47 CST 命中 Off-Peak 半价。
+- 流水线增强：精选出最终 16–20 条后再并发抓前 3000 字正文（`trafilatura`）或 GitHub README（REST API），并采用「单编单审（Two-Pass Critic）」校验事实与重复，不做多 Agent 并发辩论；字数采用弹性验收不误杀头条。
 - 工作日：AI 6–8 条、科技创新 5–7 条、GitHub 5 个，总计 16–20 条。
 - 周末：每类 3–5 条，总量不超过 10 条，LLM 自动挑重点。
-- 结构：今日速览（≤3 条）→ AI → 科技创新 → GitHub → 趋势观察（仅在有信号时写，80–120 字）。
+- 结构：今日速览（≤3 条）→ AI → 科技创新 → GitHub → 趋势观察（仅在有信号时写，80–120 字）→ 文末 1 行健康条。
 - 每条：中文标题（英文源保留原名）、来源、时间、来源类型标签、60–120 字摘要、≤40 字“为什么值得看”、原文链接。
-- 信源：一手优先（T1）+ 分析补位（T2）+ 社区验证（T3）+ 中文补漏（T4，默认关闭/低权重）。
-- v1 核心 14 源：5 个 T1 + 5 个 T2 + 4 个 T3；全部需 dry-run 验证后才能启用。
-- GitHub 选品：日榜 top 10 + 周榜 top 10，合并按 star 增速与相关度筛；Trendshift / GitHub Search API 兜底。
-- 去重：URL 规范化 + 标题相似度 + 候选集 LLM 事件聚类 + 7 天 seen 记录。
-- 存档：`archive/YYYY-MM-DD.md` + `state/seen.json` + `state/sent.json` + GitHub Pages。
-- 仓库公开：早报内容全网可见，不写个人敏感信息，不提交任何密钥。
-- v1 不做：X/Twitter、B 站 UP 主、GitHub 创作者刊物、播客/视频、用户系统、数据库/向量库。
+- 信源：核心约 15 个高可靠原生 RSS/API 源，均衡覆盖 AI + 科技创新（Ars/Verge 放宽全站 + MIT Tech Review + IEEE Spectrum + Nature/Quanta）+ GitHub；接入 **Techmeme** 作为焦点雷达；**放弃匿名必 403 的 Reddit，改用 Lobsters + HN**；The Batch / Import AI 调为周更补充源；Anthropic / Meta AI 无官方 RSS 移入备选池；T4 中文补漏默认关闭/低权重。
+- GitHub 选品：日榜 top 10 + 周榜 top 10，OSS Insight / GitHub Search API 兜底；上榜时间特例处理，Enrich 阶段用 GitHub API 校验 README 与 `pushed_at`。
+- 去重：URL 规范化 + 标题相似度 + 单次全局 LLM 事件聚类 + 7 天 seen 记录。
+- 存档与状态：`archive/YYYY-MM-DD.md` + `state/seen.json` + `state/sent.json` + `state/health.json`；**`site/` 不提交 Git**，每次构建全量生成并部署 GitHub Pages；回写前先 `git pull --rebase`。
+- 四层自查：文末健康条 + Workflow `if: failure()` PushPlus 微信告警 + Healthchecks.io 死人开关 + 7 日信源衰减体检。
+- 公开仓库：早报内容全网可见，不写个人敏感信息，不提交任何密钥。
+- v1 不做：X/Twitter、Reddit、B 站 UP 主、GitHub 创作者刊物、播客/视频、多 Agent 辩论、用户系统、数据库/向量库。
 - 安静日原则：宁可少发，不以低价值内容凑数；一手不足时最多用 48 小时内 T2/T3 补位并标注。
 
-## 3. 下一会话按顺序做
+## 3. 下一会话按敏捷顺序做
 
 ### M0 仓库与骨架
 
 1. 在 `E:\project\AImorning` 执行 `git init`（用户尚未指定 remote 时，不推送、不 commit 到远端）。
 2. 建立 `src/aimorning/`、`config/`、`templates/`、`tests/`、`.github/workflows/`。
-3. 写最小可运行入口 `python -m aimorning --help`，建立 `.gitignore`（至少忽略 `.env`、`out/`、`__pycache__`）。
-4. 依赖保持轻薄：`feedparser`、`httpx`、`openai`、`PyYAML`、`Jinja2`。
+3. 写最小可运行入口 `python -m aimorning --help`，建立 `.gitignore`（至少忽略 `.env`、`out/`、`site/`、`__pycache__`）。
+4. 依赖保持轻薄：`feedparser`、`httpx`、`openai`、`PyYAML`、`Jinja2`、`trafilatura`（开发依赖 `pytest`）。
 
-**完成标准**：离线可运行 help 与一个 fixture 测试；未发送任何外部消息。
+**完成标准**：离线可运行 help 与基础 fixture 测试；未发送任何外部消息。
 
-### M1 信源验证与采集
+### M1+M2 敏捷闭环（首批 8 源 → 首份真实样刊）
 
-1. 按 `docs/sources-v1.md` 的 14 个核心源逐个写最小适配器，记录成功/失败、延迟、日候选量、RSS/HTML 入口。
-2. 把通过的源写入 `config/sources.yaml`（`tier`、`weight`、`adapter`、`max_candidates`、`enabled`）。
-3. 生成 1 天（最好 3 天）候选元数据快照到 `out/`，不接 LLM、不发信。
+1. 先接入 `docs/sources-v1.md` 标有 `★ 首批` 的 8 个最稳原生 RSS/API 源，写入 `config/settings.yaml` 与 `config/sources.yaml`。
+2. 实现采集、预筛去重、全局单次打分聚类、Enrich 正文/README 补全、单编单审写作、Markdown/HTML 渲染（含文末健康条）。
+3. 用真实数据运行 `--dry-run`，产出 `out/YYYY-MM-DD.md` + HTML 预览给用户审阅。
 
-**完成标准**：≥10 个源可用；每个源的真实入口记录在文档或配置注释；失败原因可复现。
+**完成标准**：用户最快看到一份真实样刊并确认阅读体感；确认后进入 M3。
 
-### M2 筛选与生成
+### M3 补齐信源 + 交付 + 四层自查
 
-1. 实现时间窗、规则预筛、去重/事件聚类、LLM 打分（JSON schema）、配额选择。
-2. 实现中文摘要、今日速览、可选趋势观察。
-3. 用真实候选运行 `--dry-run`，产出 `out/YYYY-MM-DD.md` + HTML 预览。
+1. 补齐 `docs/sources-v1.md` 其余核心源，并在 GitHub Actions runner 实测验证。
+2. 实现 `EmailProvider`（默认 QQ SMTP，预留 Resend）、PushPlus 单条补发（速览+目录+Pages 链接）、全量 `site/` 构建部署 Pages、`state/sent.json` 幂等与四层自查（健康条 / `if: failure()` 告警 / Healthchecks.io 心跳 / `state/health.json`）。
+3. 验证回退路径与故障告警。
 
-**完成标准**：一份给用户看的样刊；用户确认后才能进入 M3 真实发送测试。
-
-### M3 交付与存档
-
-1. QQ SMTP HTML 发送；失败时切 PushPlus（全文 + 分片）。
-2. 实现 `state/sent.json` 幂等，同日重跑不重复发送。
-3. 写入 `archive/YYYY-MM-DD.md`；生成最简 Pages 静态页并部署。
-4. 用测试开关验证“QQ 失败 → PushPlus 成功”的回退路径；验证双失败退出非 0。
-
-**完成标准**：本地/临时环境全链路通过；用户收到一封真邮件；页面可访问。
+**完成标准**：全链路通过；用户收到真邮件；Pages 可访问；故障告警演练通过。
 
 ### M4 上线与调参
 
 1. 用户提供 Secrets 与仓库后，配置 Actions Secrets、Pages、workflow 权限。
-2. 开启每天 07:10 CST 定时；连续 14 天观察并按 `docs/v1-spec.md §9.2` 验收。
-3. 按数据调整源、阈值、配额；不擅自加范围。
+2. 开启每天 06:47 CST 定时；连续 14 天观察并按 `docs/v1-spec.md §9.2` 验收。
+3. 按数据调整源、阈值、配额（若 cron 延迟超标再加 Cloudflare Workers Cron）。
 
 **完成标准**：连续 14 天核心指标达标。
 
@@ -102,13 +92,15 @@
 | Secret | 必需 | 用途 |
 |---|---|---|
 | `DEEPSEEK_API_KEY` | 是 | DeepSeek API |
-| `QQ_SMTP_USER` | 是 | QQ 邮箱账号 |
-| `QQ_SMTP_AUTH_CODE` | 是 | QQ 邮箱 SMTP 授权码（不是登录密码） |
+| `QQ_SMTP_USER` | 使用 `qq_smtp` 时必需 | QQ 邮箱账号 |
+| `QQ_SMTP_AUTH_CODE` | 使用 `qq_smtp` 时必需 | QQ 邮箱 SMTP 授权码（不是登录密码） |
 | `MAIL_TO` | 否 | 收件人；默认同 `QQ_SMTP_USER` |
-| `PUSHPLUS_TOKEN` | 是（补发） | PushPlus |
+| `RESEND_API_KEY` | 使用 `resend` 时必需 | Resend API（免域名直投本人邮箱） |
+| `PUSHPLUS_TOKEN` | 是（补发 + 告警） | PushPlus 微信补发与故障告警 |
+| `HEALTHCHECKS_PING_URL` | 推荐 | Healthchecks.io 死人开关心跳 URL |
 | `QQ_SMTP_HOST` | 否 | 默认 `smtp.qq.com` |
 | `QQ_SMTP_PORT` | 否 | 默认 `465`（SSL） |
-| `GITHUB_TOKEN` | 自动 | 回写 archive/state/site、部署 Pages |
+| `GITHUB_TOKEN` | 自动 | GitHub API / 回写 archive & state / 部署 Pages |
 
 本地用 `.env`，仓库只保留 `.env.example`（键名，无值）。日志不得输出密钥。
 
@@ -156,7 +148,6 @@
 ## 8. 可直接粘贴给下一会话的开场指令
 
 ```text
-继续 AImorning 项目。请在 E:\project\AImorning 下工作，先读 AGENTS.md、README.md、HANDOFF.md、docs/v1-spec.md、docs/sources-v1.md。
-从 HANDOFF 的 M0 开始：初始化 git 与项目骨架，然后做 M1——验证 14 个核心信源的可抓取性，写 config/settings.yaml、config/sources.yaml 和 dry-run 采集。
-先不要发送任何真实邮件；完成后用真实数据生成一份 dry-run 样刊给我看。
+继续 AImorning 项目。请在 E:\project\AImorning 下工作，先读 AGENTS.md、README.md、HANDOFF.md、docs/v1-spec.md、docs/sources-v1.md、decisions/2026-12-22-v1技术选型.md。
+按 v1.1 敏捷节奏执行：初始化 git 与 M0 项目骨架，然后先接入首批 8 个最稳的官方 RSS/API 源（含 Enrich 正文补全与单编单审），直接用真实数据跑出第一份 --dry-run 早报样刊给我看；先不要发送任何真实邮件。
 ```

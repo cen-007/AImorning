@@ -18,3 +18,8 @@
 - 产出：`E:\project\AImorning\decisions\2026-12-22-v1技术选型.md`（ADR-0001）；README 文档表、HANDOFF §2 加指针；WORKLOG 与 vault 日志同步。
 - 坑/待定：Reddit 未登录 JSON 在 Actions IP 可能 403（回退 old.reddit RSS）；OpenAI/Anthropic 等官方站无 RSS 时 M1 评估 html_generic；PushPlus 单条上限待实测（先 16000 字符/片）。
 - 状态：完成，下一步 M0。
+
+## 2026-12-23 21:50 · 第二轮实证调研与 v1.1 方案修订
+- 结论：保留原有产品需求，基于第二轮调研修订 v1.1：1）LLM 切换至 `deepseek-flash`（原 `deepseek-chat` 已于 2026-07-24 下线），改单次全局打分聚类 + 弹性字数验收 + 单编单审（Two-Pass Critic）；2）补齐「科技创新」核心信源（Ars/Verge 放宽全站 + MIT Tech Review + IEEE Spectrum + Nature/Quanta），接入 Techmeme 焦点雷达，放弃匿名必 403 的 Reddit 改用 Lobsters + HN，The Batch/Import AI 调为周更补充源；3）新增 Enrich 二段正文/README 补全（引入 `trafilatura` + GitHub REST API）防摘要幻觉；4）主邮件抽象 `EmailProvider`（默认 QQ SMTP，预留 Resend 免域名切换），PushPlus 补发改为 1 条速览+目录+Pages 链接（避开 5 req/min 限频）；5）新增四层免运维自查（文末健康条 + `if: failure()` 微信告警 + Healthchecks.io 死人开关 + `state/health.json`）；6）`site/` 不提交 git、cron 改为 `47 22 * * *`（06:47 CST）、改为先用首批 8 源最快出样刊的敏捷节奏。
+- 产出：同步更新 `docs/v1-spec.md`、`docs/sources-v1.md`、`decisions/2026-12-22-v1技术选型.md`、`README.md`、`HANDOFF.md`、`WORKLOG.md` 与 Obsidian vault 权威项目日志。
+- 状态：v1.1 规格与选型定稿，等待按敏捷路线启动 M0 + 首批 8 源样刊闭环。
