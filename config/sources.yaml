@@ -14,11 +14,11 @@ sources:
     section: ai
     adapter: rss
     url: https://openai.com/news/rss.xml
-    enabled: false
+    enabled: true
     max_candidates: 5
     expected_max_stale_days: 14
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: deepmind_blog
     name: Google DeepMind Blog
@@ -28,11 +28,11 @@ sources:
     section: ai
     adapter: rss
     url: https://deepmind.google/blog/rss.xml
-    enabled: false
+    enabled: true
     max_candidates: 5
     expected_max_stale_days: 14
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: huggingface_blog
     name: Hugging Face Blog
@@ -42,11 +42,11 @@ sources:
     section: ai
     adapter: rss
     url: https://huggingface.co/blog/feed.xml
-    enabled: false
+    enabled: true
     max_candidates: 5
     expected_max_stale_days: 10
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: google_research
     name: Google Research Blog
@@ -85,11 +85,11 @@ sources:
     section: mixed
     adapter: rss
     url: https://feeds.arstechnica.com/arstechnica/index
-    enabled: false
+    enabled: true
     max_candidates: 5
     expected_max_stale_days: 3
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: mit_tech_review
     name: MIT Technology Review
@@ -99,11 +99,11 @@ sources:
     section: mixed
     adapter: rss
     url: https://www.technologyreview.com/feed/
-    enabled: false
+    enabled: true
     max_candidates: 5
     expected_max_stale_days: 5
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: simon_willison
     name: Simon Willison's Weblog
@@ -185,11 +185,11 @@ sources:
     section: mixed
     adapter: hn_algolia
     url: https://hn.algolia.com/api/v1/search
-    enabled: false
+    enabled: true
     max_candidates: 10
     expected_max_stale_days: 2
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: lobsters
     name: Lobsters
@@ -213,11 +213,11 @@ sources:
     section: ai
     adapter: hf_daily_papers
     url: https://huggingface.co/api/daily_papers
-    enabled: false
+    enabled: true
     max_candidates: 8
     expected_max_stale_days: 4
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   - id: github_trending
     name: GitHub Trending
@@ -227,11 +227,11 @@ sources:
     section: github
     adapter: github_trending
     url: https://github.com/trending
-    enabled: false
+    enabled: true
     max_candidates: 10
     expected_max_stale_days: 2
     lang: en
-    verified_at: null
+    verified_at: "2026-12-26"
 
   # ==================== 备选信源（默认关闭，按需人工启用） ====================
   - id: nvidia_ai_blog

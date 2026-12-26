@@ -79,6 +79,31 @@ def run_collect_only(
     return exit_code
 
 
+def run_llm_probe_only(
+    *,
+    date: str,
+    config_dir: Path,
+    out_dir: Path,
+    candidates_file: Path | None = None,
+    model_override: str | None = None,
+    write_top_n: int = 10,
+    compare_write: bool = True,
+) -> int:
+    """探针 B：基于候选快照实测 DeepSeek 打分与写作对比（零副作用，仅输出到 out/）。"""
+    from aimorning.llm import run_llm_probe
+
+    exit_code, _ = run_llm_probe(
+        target_date=date,
+        config_dir=config_dir,
+        out_dir=out_dir,
+        candidates_file=candidates_file,
+        model_override=model_override,
+        write_top_n=write_top_n,
+        compare_write=compare_write,
+    )
+    return exit_code
+
+
 def run_daily_pipeline(cfg: PipelineConfig) -> int:
     """完整每日流水线与单阶段重放入口占位（将在 M1+M2 敏捷闭环接入真实模块）。"""
     logger.info(

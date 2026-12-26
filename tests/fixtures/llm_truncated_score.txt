@@ -1,0 +1,1 @@
+{"items":[{"id":"openai_news#1","importance":5,"first_handedness":5,"novelty":4,"relevance":5,"section":"ai","event_cluster":"openai-launch","keep_with_reason":"重大发布"},{"id":"ars_technica#1","importance":3,"first_hand

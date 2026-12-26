@@ -1,0 +1,13 @@
+{
+  "hits": [
+    {
+      "objectID": "420099",
+      "title": "Tell HN: Lessons learned running local 32B models on a home workstation",
+      "url": null,
+      "points": 215,
+      "num_comments": 96,
+      "created_at_i": 1798250400,
+      "story_text": "<p>Over the past six months we migrated our internal code review helpers to local 32B open-weight models quantized to Q4_K_M.</p><p>Throughput averaged 38 tokens/sec with KV cache quantization enabled, cutting monthly API spend by 72% while keeping review latency under 8 seconds.</p>"
+    }
+  ]
+}

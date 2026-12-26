@@ -25,10 +25,14 @@ from aimorning.adapters import (
     fetch_rss,
     parse_timestamp,
 )
-from aimorning.collect import run_collect_probe
+from aimorning.collect import (
+    detect_low_quality_extract,
+    probe_enrich_candidate,
+    run_collect_probe,
+)
 from aimorning.event_store import iter_events
 from aimorning.http import create_http_client, get_with_retry
-from aimorning.models import SourceChecked
+from aimorning.models import Candidate, SourceChecked
 from aimorning.normalize import get_shanghai_tz
 
 FIXED_NOW = datetime(2026, 12, 26, 12, 0, 0, tzinfo=get_shanghai_tz())
@@ -346,6 +350,90 @@ class TestCollectAdaptersAndProbe(unittest.TestCase):
             self.assertEqual(corrupted, 0)
             self.assertEqual(len(recs), 4)
             self.assertTrue(all(isinstance(r.event, SourceChecked) for r in recs))
+
+    def test_probe_a_bad_samples_js_disabled_and_tell_hn_story_text(self) -> None:
+        # 坏样本 1：293 字左右的 JavaScript is disabled 假成功页必须判 DEGRADED
+        js_html = (FIXTURES / "enrich_js_disabled.html").read_text(encoding="utf-8")
+        extracted_js = (
+            "JavaScript is disabled. JavaScript is disabled in your browser. "
+            "Please enable JavaScript and cookies to continue reading this article "
+            "and verify that you are not an automated robot accessing our servers "
+            "from a cloud network. If you believe this is an error, refresh the page."
+        )
+        self.assertGreater(len(extracted_js), 200)
+        self.assertIsNotNone(detect_low_quality_extract(extracted_js))
+
+        # 防误杀：超过 800 字的正经技术文章即使提到 "JavaScript is disabled" 也不误判
+        long_article = (
+            "Deep dive into progressive enhancement when JavaScript is disabled in browsers. "
+            + ("Technical benchmark and architecture details. " * 25)
+        )
+        self.assertGreater(len(long_article), 800)
+        self.assertIsNone(detect_low_quality_extract(long_article))
+
+        def js_handler(_request: httpx.Request) -> httpx.Response:
+            return httpx.Response(200, text=js_html)
+
+        cand_js = Candidate(
+            id="hacker_news#1",
+            source_id="hacker_news",
+            source_name="Hacker News",
+            tier="T3",
+            section_hint="mixed",
+            title="Blocked External Article",
+            url="https://blocked.test/article",
+            canonical_url="https://blocked.test/article",
+            published_at="2026-12-26T10:00:00+08:00",
+        )
+        with create_http_client(transport=httpx.MockTransport(js_handler)) as client:
+            probe_res = probe_enrich_candidate(
+                client,
+                cand_js,
+                include_full_text=True,
+                extractor_fn=lambda _h: extracted_js,
+                sleep_fn=_no_sleep,
+            )
+            self.assertFalse(probe_res["ok"])
+            self.assertIn("anti_bot_or_js_required", str(probe_res["error"]))
+            self.assertNotIn("full_text", probe_res)
+
+        # 坏样本 2：Tell HN 站内帖优先复用 Algolia story_text，零额外网页抓取、不混入 HN 导航栏噪音
+        tell_hn_json = (FIXTURES / "hn_tell_hn.json").read_text(encoding="utf-8")
+        requested_urls: list[str] = []
+
+        def hn_handler(request: httpx.Request) -> httpx.Response:
+            requested_urls.append(str(request.url))
+            return httpx.Response(200, text=tell_hn_json)
+
+        hn_source = {
+            "id": "hacker_news",
+            "name": "Hacker News",
+            "tier": "T3",
+            "section": "mixed",
+            "adapter": "hn_algolia",
+            "url": "https://hn.algolia.com/api/v1/search",
+            "max_candidates": 10,
+        }
+        with create_http_client(transport=httpx.MockTransport(hn_handler)) as client:
+            hn_res = fetch_hn_algolia(client, hn_source, now=FIXED_NOW, sleep_fn=_no_sleep)
+            self.assertEqual(len(hn_res.candidates), 1)
+            tell_cand = hn_res.candidates[0]
+            self.assertEqual(tell_cand.canonical_url, "https://news.ycombinator.com/item?id=420099")
+            self.assertIsNotNone(tell_cand.full_text)
+            assert tell_cand.full_text is not None
+            self.assertIn("38 tokens/sec", tell_cand.full_text)
+
+            before_calls = len(requested_urls)
+            enrich_res = probe_enrich_candidate(
+                client,
+                tell_cand,
+                include_full_text=True,
+                sleep_fn=_no_sleep,
+            )
+            self.assertEqual(len(requested_urls), before_calls)  # 0 次额外 HTTP 请求
+            self.assertEqual(enrich_res["method"], "api_story_text")
+            self.assertTrue(enrich_res["ok"])
+            self.assertIn("38 tokens/sec", enrich_res["full_text"])
 
 
 if __name__ == "__main__":

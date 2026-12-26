@@ -1,0 +1,80 @@
+name: AImorning LLM Probe B (Manual)
+
+on:
+  workflow_dispatch:
+    inputs:
+      batch:
+        description: '用于采样的信源批次（默认 1，即已启用的首批 8 源）'
+        type: string
+        default: '1'
+      model:
+        description: '覆盖模型 ID（留空使用 config/settings.yaml 默认值 deepseek-flash）'
+        type: string
+        default: ''
+      write_top_n:
+        description: '进入 Pass 1 写作实测的条目上限（默认 10）'
+        type: string
+        default: '10'
+      compare_write:
+        description: '同时对比全量单次写作 vs 分板块写作'
+        type: boolean
+        default: true
+
+jobs:
+  probe-llm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: 'pip'
+
+      - name: Install dependencies
+        run: pip install -e "."
+
+      - name: Collect live candidates for Probe B
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS="--out out"
+          if [ -n "${{ inputs.batch }}" ]; then
+            ARGS="$ARGS --batch ${{ inputs.batch }}"
+          fi
+          python -m aimorning collect $ARGS
+
+      - name: Run DeepSeek Probe B (Score + Write comparison)
+        env:
+          DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          ARGS="--out out --write-top-n ${{ inputs.write_top_n || '10' }}"
+          if [ -n "${{ inputs.model }}" ]; then
+            ARGS="$ARGS --model ${{ inputs.model }}"
+          fi
+          if [ "${{ inputs.compare_write }}" = "false" ]; then
+            ARGS="$ARGS --no-compare-write"
+          fi
+          python -m aimorning probe-llm $ARGS
+
+      - name: Publish Probe B report to Step Summary
+        if: always()
+        run: |
+          for md in out/probe-llm-*.md; do
+            if [ -f "$md" ]; then
+              cat "$md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
+
+      - name: Upload Probe B artifacts
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: llm-probe-b-${{ github.run_id }}
+          path: out/
+          retention-days: 7
+          if-no-files-found: ignore

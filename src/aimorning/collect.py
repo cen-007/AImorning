@@ -35,6 +35,33 @@ logger = logging.getLogger(__name__)
 
 _GITHUB_REPO_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/?#]+)")
 
+# 反爬/JS 禁用/付费墙假成功页特征（仅在短文本 <800 字时触发，避免误杀讨论此类话题的长技术文）
+LOW_QUALITY_EXTRACT_MARKERS: tuple[str, ...] = (
+    "javascript is disabled",
+    "please enable javascript",
+    "javascript is required",
+    "enable javascript and cookies",
+    "checking if the site connection is secure",
+    "verify you are human",
+    "just a moment",
+    "subscribe to continue reading",
+    "access to this page has been denied",
+)
+LOW_QUALITY_CHECK_MAX_CHARS = 800
+
+
+def detect_low_quality_extract(text: str) -> str | None:
+    """检测抽取出的网页正文是否为过短文本或反爬/JS 禁用假成功页，返回失败原因或 None。"""
+    cleaned = text.strip()
+    if len(cleaned) < 120:
+        return "extracted_too_short_or_empty"
+    if len(cleaned) < LOW_QUALITY_CHECK_MAX_CHARS:
+        lowered = cleaned.lower()
+        for marker in LOW_QUALITY_EXTRACT_MARKERS:
+            if marker in lowered:
+                return f"anti_bot_or_js_required:{marker}"
+    return None
+
 
 @dataclass(frozen=True)
 class SourceProbeResult:
@@ -89,26 +116,31 @@ def probe_enrich_candidate(
     *,
     max_chars: int = 3000,
     github_token: str | None = None,
+    include_full_text: bool = False,
     extractor_fn: Callable[[str], str | None] = _extract_web_text,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
     """对单条候选执行正文/README 抽取探针，验证真实云机房 IP 下是否遇反爬或付费墙。"""
     t0 = time.monotonic()
 
-    # 1. HF Daily Papers 原生自带 abstract，免二次抓取
+    # 1. 原生 API 已自带正文（HF Daily Papers abstract / HN 站内帖 story_text），免二次抓取
     if candidate.full_text:
         text = candidate.full_text[:max_chars]
-        return {
+        method = "api_story_text" if candidate.source_id == "hacker_news" else "api_abstract"
+        res: dict[str, Any] = {
             "source_id": candidate.source_id,
             "title": candidate.title,
             "url": candidate.canonical_url,
-            "method": "api_abstract",
+            "method": method,
             "ok": True,
             "chars": len(text),
             "latency_ms": int((time.monotonic() - t0) * 1000),
             "preview": text[:100],
             "error": None,
         }
+        if include_full_text:
+            res["full_text"] = text
+        return res
 
     # 2. GitHub 仓库通过 REST API 校验 README 与活跃时间
     gh_match = _GITHUB_REPO_URL_RE.match(candidate.canonical_url)
@@ -135,7 +167,7 @@ def probe_enrich_candidate(
                 sleep_fn=sleep_fn,
             )
             cleaned = clean_description(readme_resp.text, max_chars=max_chars)
-            return {
+            res = {
                 "source_id": candidate.source_id,
                 "title": candidate.title,
                 "url": candidate.canonical_url,
@@ -147,6 +179,9 @@ def probe_enrich_candidate(
                 "preview": cleaned[:100],
                 "error": None if cleaned else "empty readme",
             }
+            if include_full_text and cleaned:
+                res["full_text"] = cleaned
+            return res
         except Exception as exc:
             return {
                 "source_id": candidate.source_id,
@@ -160,23 +195,27 @@ def probe_enrich_candidate(
                 "error": str(exc),
             }
 
-    # 3. 常规网页用 trafilatura 抽取正文
+    # 3. 常规网页用 trafilatura 抽取正文（附反爬/JS 禁用假成功页拦截）
     try:
         resp = get_with_retry(client, candidate.canonical_url, max_retries=1, sleep_fn=sleep_fn)
         extracted = extractor_fn(resp.text) or ""
         cleaned = clean_description(extracted, max_chars=max_chars)
-        return {
+        quality_err = detect_low_quality_extract(cleaned)
+        res = {
             "source_id": candidate.source_id,
             "title": candidate.title,
             "url": candidate.canonical_url,
             "method": "trafilatura",
             "status_code": resp.status_code,
-            "ok": len(cleaned) >= 120,
+            "ok": quality_err is None,
             "chars": len(cleaned),
             "latency_ms": int((time.monotonic() - t0) * 1000),
             "preview": cleaned[:100],
-            "error": None if len(cleaned) >= 120 else "extracted_too_short_or_empty",
+            "error": quality_err,
         }
+        if include_full_text and quality_err is None:
+            res["full_text"] = cleaned
+        return res
     except Exception as exc:
         return {
             "source_id": candidate.source_id,
@@ -240,6 +279,7 @@ def fetch_single_source(
                     hn_top_n=int(signals_cfg.get("hn_top_n", 30)),
                     hn_min_points=int(signals_cfg.get("hn_min_points", 100)),
                     description_max_chars=description_max_chars,
+                    enrich_max_chars=enrich_max_chars,
                     tracking_params=tracking_params,
                     sleep_fn=sleep_fn,
                 )

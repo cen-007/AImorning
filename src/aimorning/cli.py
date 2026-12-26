@@ -13,7 +13,12 @@ from aimorning.envfile import load_env_file
 from aimorning.event_store import rebuild_and_write_projections, trace_events
 from aimorning.logging_setup import setup_logging
 from aimorning.normalize import today_shanghai_str
-from aimorning.pipeline import PipelineConfig, run_collect_only, run_daily_pipeline
+from aimorning.pipeline import (
+    PipelineConfig,
+    run_collect_only,
+    run_daily_pipeline,
+    run_llm_probe_only,
+)
 
 # 约定退出码
 EXIT_OK = 0
@@ -70,6 +75,35 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument("--config-dir", default="config", help="配置目录路径")
     collect_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
 
+    probe_llm_parser = subparsers.add_parser(
+        "probe-llm", help="探针 B：基于候选快照实测 DeepSeek 打分与写作（零副作用，仅写 out/）"
+    )
+    probe_llm_parser.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD")
+    probe_llm_parser.add_argument(
+        "--candidates",
+        default=None,
+        help="候选 JSON 路径（默认 out/candidates-YYYY-MM-DD.json）",
+    )
+    probe_llm_parser.add_argument(
+        "--model",
+        default=None,
+        help="覆盖 settings.yaml 中的模型 ID（用于快速验证备选模型名）",
+    )
+    probe_llm_parser.add_argument(
+        "--write-top-n",
+        type=int,
+        default=10,
+        help="进入 Pass 1 写作对比实测的条目上限（默认 10）",
+    )
+    probe_llm_parser.add_argument(
+        "--no-compare-write",
+        action="store_true",
+        help="只跑单次全量写作，不额外对比分板块写作",
+    )
+    probe_llm_parser.add_argument("--out", default="out", help="输出目录（默认 out）")
+    probe_llm_parser.add_argument("--config-dir", default="config", help="配置目录路径")
+    probe_llm_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
+
     rebuild_parser = subparsers.add_parser(
         "rebuild-state", help="从不可变 events/**/*.jsonl 确定性重建 state/*.json 派生视图"
     )
@@ -114,6 +148,17 @@ def main(argv: Sequence[str] | None = None) -> int:
             source_id=args.source,
             batch=args.batch,
             probe_enrich=args.probe_enrich,
+        )
+
+    if command == "probe-llm":
+        return run_llm_probe_only(
+            date=target_date,
+            config_dir=config_dir,
+            out_dir=Path(args.out),
+            candidates_file=Path(args.candidates) if args.candidates else None,
+            model_override=args.model,
+            write_top_n=args.write_top_n,
+            compare_write=not bool(args.no_compare_write),
         )
 
     if command == "rebuild-state":

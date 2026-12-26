@@ -204,6 +204,7 @@ def fetch_hn_algolia(
     hn_top_n: int = 30,
     hn_min_points: int = 100,
     description_max_chars: int = 400,
+    enrich_max_chars: int = 3000,
     tracking_params: frozenset[str] | set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> AdapterResult:
@@ -259,6 +260,9 @@ def fetch_hn_algolia(
     for idx, (points, dt, hit) in enumerate(selected[:max_candidates], start=1):
         object_id = str(hit.get("objectID", idx))
         raw_url = str(hit.get("url") or "").strip()
+        is_hn_self_post = (not _is_http_url(raw_url)) or raw_url.startswith(
+            "https://news.ycombinator.com/item"
+        )
         if not _is_http_url(raw_url):
             raw_url = f"https://news.ycombinator.com/item?id={object_id}"
         canon = (
@@ -267,7 +271,13 @@ def fetch_hn_algolia(
             else canonicalize_url(raw_url)
         )
         comments = int(hit.get("num_comments") or 0)
-        story_text = clean_description(hit.get("story_text"), max_chars=max(120, description_max_chars - 60))
+        raw_story_text = hit.get("story_text")
+        full_story_text = (
+            clean_description(raw_story_text, max_chars=enrich_max_chars)
+            if is_hn_self_post and raw_story_text
+            else ""
+        )
+        story_text = clean_description(raw_story_text, max_chars=max(120, description_max_chars - 60))
         meta_line = f"HN points: {points}, comments: {comments}."
         desc = f"{meta_line} {story_text}".strip() if story_text else meta_line
         desc = clean_description(desc, max_chars=description_max_chars)
@@ -283,6 +293,7 @@ def fetch_hn_algolia(
                 canonical_url=canon,
                 published_at=to_shanghai_iso(dt),
                 description=desc,
+                full_text=full_story_text or None,
                 native_score=float(points),
                 collected_at=collected_iso,
                 lang=lang,
