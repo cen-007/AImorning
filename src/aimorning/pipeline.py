@@ -63,17 +63,20 @@ def run_collect_only(
     out_dir: Path,
     source_id: str | None = None,
     batch: int | None = None,
+    probe_enrich: int = 0,
 ) -> int:
-    """M1 入口占位：仅抓取元数据并输出信源验证/巡检表（不调 LLM、不发信）。"""
-    logger.info(
-        "M0 骨架占位：collect 尚未接入网络适配器 (date=%s, config_dir=%s, out_dir=%s, source=%s, batch=%s)",
-        date,
-        config_dir,
-        out_dir,
-        source_id,
-        batch,
+    """M1 信源探针：抓取元数据与可选正文抽样，输出验证表与候选快照（不调 LLM、不发信）。"""
+    from aimorning.collect import run_collect_probe
+
+    exit_code, _ = run_collect_probe(
+        target_date=date,
+        config_dir=config_dir,
+        out_dir=out_dir,
+        source_id=source_id,
+        batch=batch,
+        probe_enrich=probe_enrich,
     )
-    return 0
+    return exit_code
 
 
 def run_daily_pipeline(cfg: PipelineConfig) -> int:

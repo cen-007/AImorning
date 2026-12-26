@@ -1,0 +1,20 @@
+[
+  {
+    "publishedAt": "2026-12-25T16:30:00Z",
+    "paper": {
+      "id": "2612.01234",
+      "title": "Sparse Attention at 1M Context",
+      "upvotes": 94,
+      "summary": "We present a sparse attention mechanism that achieves near-linear scaling at 1M context length without accuracy degradation across long-document benchmarks."
+    }
+  },
+  {
+    "publishedAt": "2026-12-25T14:00:00Z",
+    "paper": {
+      "id": "2612.05678",
+      "title": "Compact Vision-Language Distillation",
+      "upvotes": 41,
+      "summary": "A distillation method reducing VLM memory footprint by 3x on edge hardware."
+    }
+  }
+]

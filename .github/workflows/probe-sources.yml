@@ -6,7 +6,11 @@ on:
       batch:
         description: '指定探测批次（1 或 2；留空探测全部配置信源）'
         type: string
-        default: ''
+        default: '1'
+      probe_enrich:
+        description: '每源抽样前 N 篇实测正文/README 抽取字数（0 表示跳过）'
+        type: string
+        default: '2'
 
 jobs:
   probe:
@@ -29,11 +33,20 @@ jobs:
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
+          ARGS="--out out --probe-enrich ${{ inputs.probe_enrich || '2' }}"
           if [ -n "${{ inputs.batch }}" ]; then
-            python -m aimorning collect --batch "${{ inputs.batch }}" --out out
-          else
-            python -m aimorning collect --out out
+            ARGS="$ARGS --batch ${{ inputs.batch }}"
           fi
+          python -m aimorning collect $ARGS
+
+      - name: Publish Markdown report to Step Summary
+        if: always()
+        run: |
+          for md in out/validation-*.md; do
+            if [ -f "$md" ]; then
+              cat "$md" >> "$GITHUB_STEP_SUMMARY"
+            fi
+          done
 
       - name: Upload probe report
         if: always()

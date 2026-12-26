@@ -60,6 +60,12 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD")
     collect_parser.add_argument("--source", default=None, help="只抓取指定 source id")
     collect_parser.add_argument("--batch", type=int, default=None, help="只抓取指定敏捷批次（1 或 2）")
+    collect_parser.add_argument(
+        "--probe-enrich",
+        type=int,
+        default=0,
+        help="每源抽样前 N 条实测正文/README 抽取成功率与字数（默认 0 不抽样）",
+    )
     collect_parser.add_argument("--out", default="out", help="验证结果输出目录（默认 out）")
     collect_parser.add_argument("--config-dir", default="config", help="配置目录路径")
     collect_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
@@ -107,6 +113,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_dir=Path(args.out),
             source_id=args.source,
             batch=args.batch,
+            probe_enrich=args.probe_enrich,
         )
 
     if command == "rebuild-state":

@@ -1,0 +1,22 @@
+{
+  "hits": [
+    {
+      "objectID": "420001",
+      "title": "Show HN: Local LLM Runtime in Pure C",
+      "url": "https://example.org/llm-c?utm_campaign=hn",
+      "points": 320,
+      "num_comments": 118,
+      "created_at_i": 1798250400,
+      "story_text": "<p>Zero dependency runtime.</p>"
+    },
+    {
+      "objectID": "420002",
+      "title": "Ask HN: Best open weights model for 24GB VRAM?",
+      "url": null,
+      "points": 145,
+      "num_comments": 89,
+      "created_at_i": 1798246800,
+      "story_text": "Looking for coding recommendations."
+    }
+  ]
+}
