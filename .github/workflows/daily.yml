@@ -235,19 +235,28 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - name: Ping Healthchecks fail endpoint
-        if: ${{ secrets.HEALTHCHECKS_PING_URL != '' }}
-        run: curl -fsS -m 10 --retry 2 "${{ secrets.HEALTHCHECKS_PING_URL }}/fail" || true
+        env:
+          HEALTHCHECKS_PING_URL: ${{ secrets.HEALTHCHECKS_PING_URL }}
+        run: |
+          if [ -n "$HEALTHCHECKS_PING_URL" ]; then
+            curl -fsS -m 10 --retry 2 "${HEALTHCHECKS_PING_URL}/fail" || true
+          else
+            echo "HEALTHCHECKS_PING_URL not configured, skipping fail ping"
+          fi
 
       - name: Send PushPlus failure alert
-        if: ${{ secrets.PUSHPLUS_TOKEN != '' }}
         env:
           PUSHPLUS_TOKEN: ${{ secrets.PUSHPLUS_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           python - <<'PY'
           import json, os, urllib.request
+          token = os.environ.get("PUSHPLUS_TOKEN", "").strip()
+          if not token:
+              print("PUSHPLUS_TOKEN not configured, skipping failure alert")
+              raise SystemExit(0)
           payload = {
-              "token": os.environ["PUSHPLUS_TOKEN"],
+              "token": token,
               "title": "AImorning 今日任务失败告警",
               "content": f"GitHub Actions 运行失败，请检查日志或触发单阶段重放：\n\n[查看运行记录]({os.environ['RUN_URL']})",
               "template": "markdown",

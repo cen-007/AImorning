@@ -37,6 +37,15 @@ jobs:
           for path in targets:
               data = yaml.safe_load(path.read_text(encoding="utf-8"))
               assert isinstance(data, dict) and data, f"{path} must be a non-empty YAML mapping"
+              if path.parent.name == "workflows":
+                  for job_name, job in (data.get("jobs") or {}).items():
+                      if isinstance(job, dict):
+                          job_if = str(job.get("if") or "")
+                          assert "secrets." not in job_if, f"{path} job '{job_name}' if: 禁止引用 secrets"
+                          for step in job.get("steps") or []:
+                              if isinstance(step, dict):
+                                  step_if = str(step.get("if") or "")
+                                  assert "secrets." not in step_if, f"{path} step '{step.get('name')}' if: 禁止引用 secrets"
               print(f"YAML OK: {path}")
           PY
 
