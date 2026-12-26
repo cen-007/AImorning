@@ -48,12 +48,12 @@ jobs:
       target_date: ${{ steps.run_generate.outputs.target_date }}
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           fetch-depth: 0
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -107,7 +107,7 @@ jobs:
 
       - name: Upload dry-run artifacts
         if: steps.run_generate.outputs.publish_pages == 'false' && steps.run_generate.outputs.should_deliver == 'false' && always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: aimorning-dry-run-${{ github.run_id }}
           path: out/
@@ -168,13 +168,13 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout latest main
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           ref: main
           fetch-depth: 0
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@v6
         with:
           python-version: '3.12'
           cache: 'pip'
