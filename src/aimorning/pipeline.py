@@ -1,20 +1,22 @@
-"""AImorning v1.2 端到端流水线编排骨架（事件溯源 + 分阶段重放 + 三级容错）。
+"""AImorning v1.2 收敛版流水线编排骨架（极简强类型事件溯源 + 分阶段重放）。
 
-M0 阶段固定各阶段契约与 CLI 调用入口；M1+M2 按敏捷首批 8 源逐步填充真实实现：
+阶段与持久化契约：
   stage=generate:
-    1. Collect    — 并发抓元数据 + 单源熔断半开 + 停更检测 + 同板块 backup 自动唤醒 + 大面积(<50%)熔断重试
+    1. Collect    — 并发抓取元数据，追加 SourceChecked 强类型事件（单源失败记录并跳过）
     2. Normalize  — 时区、canonical URL、标题归一、GitHub 时间特例
-    3. Prefilter  — 时间窗、个人关键词 (+/!/track/@)、预聚类、seen.json 去重
-    4. Rank       — deepseek-flash 单次全局打分聚类 + Techmeme 雷达共振 + 配额选品
-    5. Enrich     — 仅对入围 16–20 条抓前 3000 字正文(trafilatura)/GitHub README
-    6. Summarize  — 基于真实正文写中文摘要 + tags + 热点前情脉络 + 弹性字数验收
-    7. Critic     — 单编单审（Two-Pass Critic，可选 deepseek-v4-pro）终审
-    8. Persist    — 追加 events/YYYY-MM/YYYY-MM-DD.jsonl + 写入 archive/YYYY-MM/YYYY-MM-DD.{md,json} + 重建 state/
+    3. Prefilter  — 24h/48h 时间窗、预聚类、读取 state/seen.json 去重
+    4. Rank       — DeepSeek 全局打分聚类 + 配额选品
+    5. Enrich     — 仅对入围 16–20 条并发抓前 3000 字正文(trafilatura)/GitHub README
+    6. Summarize  — 基于真实正文写作 + 弹性字数验收（Pass 2 Critic 由 llm.critic_enabled 控制）
+    7. Persist    — live 模式：追加 events/YYYY-MM/YYYY-MM-DD.jsonl，写入
+                    archive/YYYY-MM/YYYY-MM-DD.{md,json}，调用 event_store 重建 state/；
+                    dry-run 模式：绝不污染 events/、archive/、state/，
+                    预览产物写 out/，调试事件流统一写 out/events-YYYY-MM-DD.jsonl
   stage=render:
-    9. Render     — 从 archive/**/*.json 强契约快照全量渲染 templates/site/ (posts/index/topics/feed.xml/admin.html)
+    8. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 强契约快照渲染 templates/site/
   stage=deliver:
-   10. Deliver    — Pages 上线后发邮件（templates/email.html.j2，QQ SMTP / Resend）；失败推 PushPlus 1 条卡片；
-                    追加 delivery 事件 + 重建 sent.json + Ping Healthchecks.io
+    9. Deliver    — Pages 上线后发邮件（templates/email.html.j2，QQ SMTP / Resend）；
+                    失败时 PushPlus 发 1 条补发卡片；追加 DeliveryAttempted 事件并重建 state/
 """
 
 from __future__ import annotations
@@ -41,6 +43,17 @@ class PipelineConfig:
     archive_dir: Path = Path("archive")
     site_dir: Path = Path("site")
     out_dir: Path = Path("out")
+
+
+def archive_paths_for_date(archive_dir: Path, target_date: str) -> tuple[Path, Path]:
+    """返回指定日期的归档路径 (markdown_path, json_snapshot_path)。"""
+    month_dir = archive_dir / target_date[:7]
+    return month_dir / f"{target_date}.md", month_dir / f"{target_date}.json"
+
+
+def dry_run_event_file(out_dir: Path, target_date: str) -> Path:
+    """dry-run 调试事件流输出路径（与正式 events/ 彻底隔离）。"""
+    return out_dir / f"events-{target_date}.jsonl"
 
 
 def run_collect_only(

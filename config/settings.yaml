@@ -3,9 +3,11 @@ timezone: Asia/Shanghai
 llm:
   provider: deepseek
   base_url: https://api.deepseek.com
-  model: deepseek-flash           # 全局打分、聚类与 Pass 1 写作（可在 admin.html 切换）
-  critic_model: deepseek-flash    # Pass 2 主编审校与趋势观察（可切 deepseek-v4-pro）
+  model: deepseek-flash           # 全局打分、聚类与 Pass 1 写作
+  critic_enabled: false           # 默认关闭 Pass 2 审校，Pass 1 跑稳后按需开启
+  critic_model: deepseek-flash    # 开启审校时可选切换 deepseek-v4-pro
   max_candidates: 70
+  max_tokens_score: 8192          # 待 Phase 0 Actions 实测后按需调优
   temperature_score: 0.1
   temperature_write: 0.3
   temperature_critic: 0.1
@@ -31,16 +33,6 @@ collect:
   max_workers: 6
   description_max_chars: 400
 
-resilience:
-  # 三级容错与熔断参数
-  circuit_breaker_fail_days: 3        # 单源连续失败 3 天进入 degraded 熔断
-  circuit_half_open_probe_days: 3     # 熔断后每 3 天自动半开探测一次
-  default_max_stale_days: 7           # 高频源连续 7 天无更新条目判定 stale（假活）
-  backup_trigger_min_per_section: 5   # 某板块主源有效候选低于此值时自动唤醒 backup 源
-  abort_min_source_success_ratio: 0.5 # 成功源占比低于 50% 触发大面积异常熔断止损
-  abort_min_total_candidates: 10      # 预筛候选低于 10 条触发熔断止损
-  retry_delay_seconds: 600            # 大面积异常时自动延迟 10 分钟重试一次
-
 enrich:
   max_chars: 3000
   timeout_seconds: 10
@@ -63,14 +55,16 @@ select:
   supplement_tiers: [T2, T3]
   first_handedness_target: 0.60
 
-topics:
-  active_window_days: 30              # 活跃热点追踪窗口
-  min_days_to_track: 2                # 7 天内跨 >=2 天出现即自动建档追踪
-  min_resonance_sources: 3            # 或单日 >=3 独立源共振即自动建档追踪
-  max_timeline_nodes: 10              # 单个热点最多保留最近 10 个节点
+health:
+  consecutive_fail_alert: 3       # 单源连续 3 个自然日失败时告警
+  zero_output_days_alert: 7       # 单源连续 7 个自然日零产出时告警
+
+shortfall:
+  weekday_min_total: 12
+  abort_min_total_candidates: 5   # 预筛候选低于此值触发止损退出
 
 retention:
-  hot_days: 90                        # 首页、search-index 与日常投影仅扫描近 90 天热数据
+  scan_days: 90                   # 日常投影扫描近 90 天事件文件
   seen_days: 7
   health_days: 7
 
@@ -91,20 +85,17 @@ dedupe:
     - igshid
 
 write_guardrails:
-  summary_min_chars: 40               # 弹性下界（Prompt 仍要求 60-120）
-  summary_max_chars: 180              # 弹性上界
-  why_max_chars: 65                   # 弹性上界（Prompt 仍要求 <=40）
-  max_tags_per_item: 3
+  summary_min_chars: 40           # 弹性下界（Prompt 仍要求 60-120）
+  summary_max_chars: 180          # 弹性上界
+  why_max_chars: 65               # 弹性上界（Prompt 仍要求 <=40）
 
 render:
-  site_theme: site                    # templates/<site_theme>/，换肤零业务代码改动
-  email_max_bytes: 102400             # 邮件 HTML 上限 100 KB，防邮箱折叠截断
-  generate_rss: true                  # 反向输出 site/feed.xml
-  generate_topics_page: true          # 输出 site/topics.html
-  generate_admin_page: true           # 输出 site/admin.html
+  site_theme: site                # templates/<site_theme>/，邮件与网页模板解耦
+  email_max_bytes: 102400         # 邮件 HTML 上限 100 KB，防邮箱折叠截断
+  generate_rss: true              # 反向输出 site/feed.xml
 
 deliver:
-  email_provider: qq_smtp             # qq_smtp | resend
+  email_provider: qq_smtp         # qq_smtp | resend
   site_base_url: "https://cen-007.github.io/AImorning"
   repo_slug: "cen-007/AImorning"
 
@@ -119,11 +110,8 @@ resend:
 
 pushplus:
   endpoint: https://www.pushplus.plus/send
-  mode: summary_link                  # 固定发 1 条：速览 + 目录 + Pages 链接
+  mode: summary_link              # 固定发 1 条：速览 + 目录 + Pages 链接
   retry: 2
-
-shortfall:
-  weekday_min_total: 12
 
 logging:
   level: INFO

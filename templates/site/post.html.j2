@@ -28,17 +28,11 @@
       <h3>{{ item.display_title }}</h3>
       <div class="meta">
         <span class="badge">{{ item.source_type }}</span>
-        {% if item.evolution_badge %}<span class="badge">{{ item.evolution_badge }}</span>{% endif %}
         {% if item.is_supplement %}<span class="badge">补位</span>{% endif %}
         来源：{{ item.source_name }} · {{ item.published_at_display }}
       </div>
       <p>{{ item.summary }}</p>
       <p><strong>为什么值得看：</strong>{{ item.why }}</p>
-      {% if item.tags %}
-      <div style="margin-bottom:8px;">
-        {% for tag in item.tags %}<span class="tag">#{{ tag }}</span>{% endfor %}
-      </div>
-      {% endif %}
       <div><a href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">查看原文 →</a></div>
     </article>
     {% endfor %}

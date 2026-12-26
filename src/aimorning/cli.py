@@ -10,7 +10,7 @@ from typing import Sequence
 
 from aimorning import __version__
 from aimorning.envfile import load_env_file
-from aimorning.event_store import rebuild_projections, trace_events, write_projections
+from aimorning.event_store import rebuild_and_write_projections, trace_events
 from aimorning.logging_setup import setup_logging
 from aimorning.normalize import today_shanghai_str
 from aimorning.pipeline import PipelineConfig, run_collect_only, run_daily_pipeline
@@ -110,8 +110,11 @@ def main(argv: Sequence[str] | None = None) -> int:
         )
 
     if command == "rebuild-state":
-        projections = rebuild_projections(Path(args.events_dir), today=target_date)
-        write_projections(Path(args.state_dir), projections)
+        rebuild_and_write_projections(
+            Path(args.events_dir),
+            Path(args.state_dir),
+            today=target_date,
+        )
         logger.info("已从 %s 重建 state 投影到 %s", args.events_dir, args.state_dir)
         return EXIT_OK
 

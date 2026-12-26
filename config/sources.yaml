@@ -1,7 +1,7 @@
 # AImorning v1.2 候选信源配置
 # 规则：
 # 1. 所有源在 GitHub Actions runner 实测验证通过前一律保持 enabled: false；
-# 2. role_tier: primary 为日常主力；backup 为同板块缺货时自动唤醒的替补池；
+# 2. batch: 1 为首批敏捷验证源（8 源覆盖三板块），batch: 2 为第二批扩展源；
 # 3. expected_max_stale_days 用于新鲜度检测（防止 HTTP 200 但停更的“假活”节点）。
 
 sources:
@@ -9,7 +9,6 @@ sources:
   - id: openai_news
     name: OpenAI News
     batch: 1
-    role_tier: primary
     tier: T1
     weight: 1.0
     section: ai
@@ -24,7 +23,6 @@ sources:
   - id: deepmind_blog
     name: Google DeepMind Blog
     batch: 1
-    role_tier: primary
     tier: T1
     weight: 1.0
     section: ai
@@ -39,7 +37,6 @@ sources:
   - id: huggingface_blog
     name: Hugging Face Blog
     batch: 1
-    role_tier: primary
     tier: T1
     weight: 1.0
     section: ai
@@ -54,7 +51,6 @@ sources:
   - id: google_research
     name: Google Research Blog
     batch: 2
-    role_tier: primary
     tier: T1
     weight: 0.95
     section: mixed
@@ -69,7 +65,6 @@ sources:
   - id: nature_news
     name: Nature News
     batch: 2
-    role_tier: primary
     tier: T1
     weight: 0.95
     section: tech
@@ -85,7 +80,6 @@ sources:
   - id: ars_technica
     name: Ars Technica
     batch: 1
-    role_tier: primary
     tier: T2
     weight: 0.9
     section: mixed
@@ -100,7 +94,6 @@ sources:
   - id: mit_tech_review
     name: MIT Technology Review
     batch: 1
-    role_tier: primary
     tier: T2
     weight: 0.95
     section: mixed
@@ -115,7 +108,6 @@ sources:
   - id: simon_willison
     name: Simon Willison's Weblog
     batch: 2
-    role_tier: primary
     tier: T2
     weight: 0.95
     section: ai
@@ -130,7 +122,6 @@ sources:
   - id: the_verge
     name: The Verge
     batch: 2
-    role_tier: primary
     tier: T2
     weight: 0.85
     section: mixed
@@ -145,7 +136,6 @@ sources:
   - id: ieee_spectrum
     name: IEEE Spectrum
     batch: 2
-    role_tier: primary
     tier: T2
     weight: 0.9
     section: tech
@@ -160,7 +150,6 @@ sources:
   - id: quanta_magazine
     name: Quanta Magazine
     batch: 2
-    role_tier: primary
     tier: T2
     weight: 0.9
     section: tech
@@ -175,7 +164,6 @@ sources:
   - id: techmeme
     name: Techmeme
     batch: 2
-    role_tier: primary
     tier: T2
     weight: 0.95
     section: mixed
@@ -192,7 +180,6 @@ sources:
   - id: hacker_news
     name: Hacker News
     batch: 1
-    role_tier: primary
     tier: T3
     weight: 0.85
     section: mixed
@@ -207,7 +194,6 @@ sources:
   - id: lobsters
     name: Lobsters
     batch: 2
-    role_tier: primary
     tier: T3
     weight: 0.85
     section: mixed
@@ -222,7 +208,6 @@ sources:
   - id: hf_daily_papers
     name: Hugging Face Daily Papers
     batch: 1
-    role_tier: primary
     tier: T3
     weight: 0.85
     section: ai
@@ -237,7 +222,6 @@ sources:
   - id: github_trending
     name: GitHub Trending
     batch: 1
-    role_tier: primary
     tier: T3
     weight: 0.9
     section: github
@@ -249,11 +233,10 @@ sources:
     lang: en
     verified_at: null
 
-  # ==================== 同板块自动替补池 (Backup Pool) ====================
+  # ==================== 备选信源（默认关闭，按需人工启用） ====================
   - id: nvidia_ai_blog
     name: NVIDIA AI Blog
     batch: 2
-    role_tier: backup
     tier: T1
     weight: 0.9
     section: ai
@@ -268,7 +251,6 @@ sources:
   - id: techcrunch
     name: TechCrunch
     batch: 2
-    role_tier: backup
     tier: T2
     weight: 0.8
     section: mixed
@@ -283,7 +265,6 @@ sources:
   - id: wired
     name: Wired
     batch: 2
-    role_tier: backup
     tier: T2
     weight: 0.8
     section: tech

@@ -115,11 +115,22 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add archive events state
+          PATHS=""
+          for dir in archive events state; do
+            if [ -e "$dir" ]; then
+              PATHS="$PATHS $dir"
+            fi
+          done
+          if [ -n "$PATHS" ]; then
+            git add $PATHS
+          fi
           if ! git diff --cached --quiet; then
-            git pull --rebase origin main
             git commit -m "chore: generate daily ${{ steps.run_generate.outputs.target_date }}"
-            git push origin HEAD:main
+            git pull --rebase origin main
+            if ! git push origin HEAD:main; then
+              git pull --rebase origin main
+              git push origin HEAD:main
+            fi
           fi
 
       - name: Configure Pages
@@ -188,11 +199,22 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add events state
+          PATHS=""
+          for dir in events state; do
+            if [ -e "$dir" ]; then
+              PATHS="$PATHS $dir"
+            fi
+          done
+          if [ -n "$PATHS" ]; then
+            git add $PATHS
+          fi
           if ! git diff --cached --quiet; then
-            git pull --rebase origin main
             git commit -m "chore: record delivery ${{ needs.generate_and_archive.outputs.target_date }}"
-            git push origin HEAD:main
+            git pull --rebase origin main
+            if ! git push origin HEAD:main; then
+              git pull --rebase origin main
+              git push origin HEAD:main
+            fi
           fi
 
   notify_failure:

@@ -35,3 +35,8 @@
 - 产出：新增 `event_store.py`、`keywords.py`、`config/keywords.yaml`、`templates/email.html.j2`、`templates/site/*`、`ci.yml`、`probe-sources.yml`、`docs/review-prep.md`；更新 `settings.yaml`、`sources.yaml`、`daily.yml`、`models.py`、`cli.py`、`pipeline.py`、`tests/test_m0_skeleton.py`、ADR-0002、`README.md`、`AGENTS.md` 与双端日志。
 - 坑：尚未做任何真实联网实测，且引入事件溯源/三轨 CI/admin.html 后存在架构膨胀嫌疑，已全部如实写入 `docs/review-prep.md` 供第三方评审裁剪。
 - 状态：完成；等待用户新开对话评估后再决定裁剪/提交与开工。
+
+## 2026-12-26 15:25 · Phase 0 架构收敛重构（ADR-0003）
+- 结论：在保留极简强类型 Event Sourcing 底座、邮件/网页模板解耦、轻量 `feed.xml.j2` 与三阶段可重放 `daily.yml` 的前提下，完成 Phase 0 收敛重构：1）删除 `templates/site/admin.html`（消除共享 Origin `localStorage` PAT 泄露隐患）、`templates/site/topics.html.j2`、`src/aimorning/keywords.py`、`config/keywords.yaml`、`docs/review-prep.md`；2）`models.py` 清理悬空字段并定义 4 个带 `schema_version` 的冻结事件（`SourceChecked` / `IssueGenerated` / `ItemPublished` / `DeliveryAttempted`）及向后/向前兼容反序列化；3）`event_store.py` 拆为 `project_{seen,sent,health}` 纯函数投影器，修复 `project_health` 同日重跑多次失败误报为连续多日失败的 Bug；4）`state.py` 删除 `prune_seen_entries` 消除双范式冲突并补齐 `stale` 停更告警；5）修复 `daily.yml` 两处 `git add` 空目录与 `git pull --rebase` 先于 `commit` 的致命 Bug，`probe-sources.yml` 移除定时 cron 改纯手动；6）新增 `tests/test_architecture_guard.py`（事件兼容、重放幂等/同日归并、AST 单向写入守卫）与 `AGENTS.md` 5 条架构红线。
+- 产出：新增 `decisions/2026-12-26-v1.2收敛重构.md`、`tests/test_architecture_guard.py`；重构 `src/aimorning/{models,event_store,state,pipeline,cli}.py`、`src/aimorning/prompts/{score,write,critic}.md`、`config/{settings,sources}.yaml`、`templates/{email.html.j2,site/{base,post,index}.html.j2}`、`.github/workflows/{ci,daily,probe-sources}.yml`、`tests/test_m0_skeleton.py`、`AGENTS.md`、`README.md`、`WORKLOG.md`。
+- 状态：Phase 0 离线验证通过（未推送远端）；下一步启动首批 8 源在 GitHub Actions 真实环境下的采集/正文/DeepSeek/QQ SMTP 证伪探针。

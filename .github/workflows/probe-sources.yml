@@ -1,13 +1,10 @@
-name: AImorning Weekly Source Probe
+name: AImorning Source Probe (Manual)
 
 on:
-  schedule:
-    # 每周日 10:13 Asia/Shanghai（02:13 UTC）巡检全部 primary + backup 信源
-    - cron: '13 2 * * 0'
   workflow_dispatch:
     inputs:
       batch:
-        description: '指定探测批次（留空探测全部 primary + backup）'
+        description: '指定探测批次（1 或 2；留空探测全部配置信源）'
         type: string
         default: ''
 

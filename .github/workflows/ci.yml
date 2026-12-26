@@ -29,7 +29,7 @@ jobs:
           from pathlib import Path
           import yaml
 
-          for name in ("settings.yaml", "sources.yaml", "keywords.yaml"):
+          for name in ("settings.yaml", "sources.yaml"):
               path = Path("config") / name
               data = yaml.safe_load(path.read_text(encoding="utf-8"))
               assert isinstance(data, dict) and data, f"{path} must be a non-empty YAML mapping"

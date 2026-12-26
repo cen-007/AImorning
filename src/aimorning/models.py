@@ -1,9 +1,9 @@
-"""全流水线共享的数据契约（强 schema 序列化，作为 Markdown / 邮件 / 网页的唯一渲染源）。"""
+"""全流水线共享的数据契约与强类型事件定义（Python >=3.10 兼容）。"""
 
 from __future__ import annotations
 
-from dataclasses import asdict, dataclass, field
-from typing import Any, Literal
+from dataclasses import asdict, dataclass, field, fields
+from typing import Any, ClassVar, Literal
 
 Tier = Literal["T1", "T2", "T3", "T4"]
 Section = Literal["ai", "tech", "github"]
@@ -17,6 +17,133 @@ TIER_TO_SOURCE_TYPE: dict[str, str] = {
     "T3": "社区",
     "T4": "中文补漏",
 }
+
+
+def _filter_known_fields(cls: type[Any], data: dict[str, Any]) -> dict[str, Any]:
+    """过滤掉未知多余字段，确保历史/未来版本反序列化向后兼容。"""
+    known = {f.name for f in fields(cls)}
+    return {k: v for k, v in data.items() if k in known}
+
+
+# ==================== 强类型不可变事件契约（Event Sourcing） ====================
+
+
+class BaseEvent:
+    """所有不可变事实事件的基类，强制具备注册事件名与 schema_version。"""
+
+    event_type: ClassVar[str]
+    schema_version: int
+
+    def to_payload(self) -> dict[str, Any]:
+        return asdict(self)  # type: ignore[arg-type]
+
+    @classmethod
+    def from_payload(cls, payload: dict[str, Any]) -> BaseEvent:
+        if not isinstance(payload, dict):
+            raise TypeError(f"Event payload must be a dict, got {type(payload).__name__}")
+        filtered = _filter_known_fields(cls, payload)
+        return cls(**filtered)
+
+
+@dataclass(frozen=True)
+class SourceChecked(BaseEvent):
+    """单次信源抓取/新鲜度检查事实。"""
+
+    event_type: ClassVar[str] = "source.checked"
+
+    source_id: str
+    ok: bool
+    candidates: int = 0
+    latency_ms: int = 0
+    stale: bool = False
+    newest_item_at: str | None = None
+    error: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class IssueGenerated(BaseEvent):
+    """单期早报成稿与快照落盘事实。"""
+
+    event_type: ClassVar[str] = "issue.generated"
+
+    date: str
+    items_count: int
+    first_hand_ratio: float
+    critic_fixes: int = 0
+    snapshot_path: str = ""
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class ItemPublished(BaseEvent):
+    """单条入选内容发布事实（用于去重与溯源）。"""
+
+    event_type: ClassVar[str] = "issue.item_published"
+
+    canonical_url: str
+    title_original: str
+    title_zh: str
+    section: Section
+    source_id: str
+    tier: Tier
+    event_cluster: str = ""
+    schema_version: int = SCHEMA_VERSION
+
+
+@dataclass(frozen=True)
+class DeliveryAttempted(BaseEvent):
+    """单次投递通道（邮件/PushPlus）尝试事实。"""
+
+    event_type: ClassVar[str] = "delivery.attempted"
+
+    channel: str
+    ok: bool
+    error: str | None = None
+    schema_version: int = SCHEMA_VERSION
+
+
+EVENT_TYPE_MAP: dict[str, type[BaseEvent]] = {
+    SourceChecked.event_type: SourceChecked,
+    IssueGenerated.event_type: IssueGenerated,
+    ItemPublished.event_type: ItemPublished,
+    DeliveryAttempted.event_type: DeliveryAttempted,
+}
+
+
+def parse_event_payload(event_type: str, payload: dict[str, Any]) -> BaseEvent:
+    """按注册表反序列化事件载荷：忽略未知多余字段、缺失可选字段补默认、拒绝未注册类型。"""
+    event_cls = EVENT_TYPE_MAP.get(event_type)
+    if event_cls is None:
+        raise ValueError(f"Unregistered event type: {event_type!r}")
+    return event_cls.from_payload(payload)
+
+
+@dataclass(frozen=True)
+class EventRecord:
+    """JSONL 中的完整事件信封记录。"""
+
+    event_id: str
+    run_id: str
+    date: str
+    ts: str
+    type: str
+    event: BaseEvent
+    schema_version: int = SCHEMA_VERSION
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "event_id": self.event_id,
+            "run_id": self.run_id,
+            "date": self.date,
+            "ts": self.ts,
+            "type": self.type,
+            "schema_version": self.schema_version,
+            "payload": self.event.to_payload(),
+        }
+
+
+# ==================== 流水线业务数据契约 ====================
 
 
 @dataclass
@@ -54,8 +181,6 @@ class ScoredItem:
     event_cluster: str
     keep_with_reason: str = ""
     resonance_count: int = 1  # 同事件被多少独立源覆盖
-    keyword_bonus: float = 0.0
-    force_tracked: bool = False
 
     @property
     def final_score(self) -> float:
@@ -65,7 +190,7 @@ class ScoredItem:
             + 0.20 * self.novelty
             + 0.20 * self.relevance
         )
-        return min(5.0, base + self.keyword_bonus)
+        return min(5.0, base)
 
     @property
     def source_type(self) -> str:
@@ -89,9 +214,6 @@ class DigestItem:
     canonical_url: str
     is_supplement: bool = False
     event_cluster: str = ""
-    evolution_badge: str = ""  # 例如：首发 / 多源共振 / 进展更新
-    tags: list[str] = field(default_factory=list)
-    topic_id: str | None = None
 
     @property
     def display_title(self) -> str:
@@ -145,11 +267,24 @@ class DigestReport:
             date=str(data["date"]),
             schema_version=int(data.get("schema_version", SCHEMA_VERSION)),
             brief=list(data.get("brief", [])),
-            ai_items=[DigestItem(**item) for item in data.get("ai_items", [])],
-            tech_items=[DigestItem(**item) for item in data.get("tech_items", [])],
-            github_items=[DigestItem(**item) for item in data.get("github_items", [])],
+            ai_items=[
+                DigestItem(**_filter_known_fields(DigestItem, item))
+                for item in data.get("ai_items", [])
+            ],
+            tech_items=[
+                DigestItem(**_filter_known_fields(DigestItem, item))
+                for item in data.get("tech_items", [])
+            ],
+            github_items=[
+                DigestItem(**_filter_known_fields(DigestItem, item))
+                for item in data.get("github_items", [])
+            ],
             trend_text=data.get("trend_text"),
             page_url=data.get("page_url"),
             first_hand_ratio=float(data.get("first_hand_ratio", 0.0)),
-            health=HealthSummary(**health_raw) if isinstance(health_raw, dict) else None,
+            health=(
+                HealthSummary(**_filter_known_fields(HealthSummary, health_raw))
+                if isinstance(health_raw, dict)
+                else None
+            ),
         )
