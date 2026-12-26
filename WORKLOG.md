@@ -45,3 +45,8 @@
 - 结论：完成 M1 首批 8 源采集与正文抽取探针垂直切片：1）新增 `http.py`（同步 `httpx.Client` + 429/5xx 退避重试）与 `adapters.py`（`rss` / `hn_algolia` / `hf_daily_papers` 含前日回退 / `github_trending` 含 Search API 自动回退，兼容 Python 3.10 `Z` 时间戳与反爬 HTML 200 拦截页识别）；2）新增 `collect.py`（并发采集、停更 `stale` 判定、可选 `--probe-enrich` 实测 `trafilatura`/GitHub README 有效字数，将 `SourceChecked` 事件写入 `out/events-collect-*.jsonl` 严格不污染正式 `events/` 与 `state/`，并输出 `validation.{json,md}` 与 `candidates.json`）；3）接通 `pipeline.py`、`cli.py` 与 `probe-sources.yml`（默认 `batch=1`、`probe_enrich=2` 并直接输出至 GitHub Actions Step Summary）；4）安装 `.venv` 全部依赖并补充 6 份离线坏样本 Fixtures 与 `tests/test_collect.py`。
 - 坑：坏样本 `rss_cloudflare_block.html` 实测暴露出 `feedparser` 解析 HTTP 200 反爬 HTML 时 `bozo=False` 但 `feed.version==""` 的隐患，已补强 `not entries and (bozo or not version)` 判错。
 - 状态：19 项离线单测（含架构守卫、M0 骨架、M1 采集与坏样本）+ YAML 校验全绿；下一步推送后在 GitHub Actions 手动运行 `probe-sources.yml` 实测首批 8 源并据此启用达标源、进入探针 B（DeepSeek API）与探针 C（QQ SMTP）。
+
+## 2026-12-26 16:52 · 探针 A 云端实测留档与 CI/版本控制治理
+- 结论：1）`8a24fae` 推送后 `AImorning CI` 与 `AImorning Source Probe (Manual)`（`batch=1, probe_enrich=2`）均全绿，首批 8 源在 GitHub Actions Azure IP 上 **8/8 全部 OK**（耗时 169–1415ms，候选 35 条，MIT Tech Review / Ars Technica 正文均干净未撞付费墙）；2）人工核验表 2 抓出 2 个 Enrich 坏样本（`hacker_news` 外链命中 `JavaScript is disabled` 293 字假成功页；`Tell HN` 站内帖混入导航栏噪音），及 `ars_technica` 全站夹带导购/纪录片需在 `score.md` 过滤，已记入 `docs/sources-v1.md` 交由业务推进会话按红线先落 fixture 再修；3）完成 CI 与版本控制治理：新增 `.gitattributes` 统一 `lf`、`daily.yml` 上线前临时注释 `schedule` 消除无效每日红叉、`ci.yml` 补齐 `.github/workflows/*.yml` 校验与 `compileall`（按约定做到 MVP 再打 Tag）。
+- 产出：新增 `.gitattributes`；更新 `.github/workflows/daily.yml`、`.github/workflows/ci.yml`、`docs/sources-v1.md`、`WORKLOG.md` 与 Obsidian vault 权威项目日志。
+- 状态：完成并推送；业务推进会话可直接基于实测表做坏样本回归、启用首批 8 源并进入探针 B。

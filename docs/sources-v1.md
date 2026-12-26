@@ -100,11 +100,18 @@ T4 总量：每天 0–2 条；必须标 `中文补漏`；不得用中文二手�
    - 抓取成功率 ≥80%、平均延迟 ≤15 秒、无登录墙/反爬；
    - 连续 3 天失败或 7 天 0 产出时，早报底部健康条自动标黄提示。
 
-### 验证记录模板
+### 验证记录（GitHub Actions 实测）
 
-| 日期 | 源 | 运行环境 | 适配器 | 成功/尝试 | 平均耗时 | 日候选数 | 问题 | 结论（启用/备选/淘汰） |
+| 日期 | 源 | 运行环境 | 适配器 | 成功/尝试 | 平均耗时 | 日候选数 | 问题 / Enrich 抽样观察 | 结论（启用/备选/淘汰） |
 |---|---|---|---|---|---|---|---|---|
-|  |  |  |  |  |  |  |  |  |
+| 2026-12-26 | `openai_news` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 728ms | 0 | 圣诞+周六淡季（最新 12-23），`Stale=否`，无 403/CF 拦截 | 达标，待启用 |
+| 2026-12-26 | `deepmind_blog` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 254ms | 0 | 圣诞+周六淡季（最新 12-22），`Stale=否`，直连秒通 | 达标，待启用 |
+| 2026-12-26 | `huggingface_blog` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 169ms | 0 | 圣诞+周六淡季（最新 12-22），`Stale=否`，直连秒通 | 达标，待启用 |
+| 2026-12-26 | `ars_technica` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 232ms | 5 | `trafilatura` 2030/2573 字正文干净；全站含消费导购/影视文，需在 `score.md` 过滤 | 达标，待启用 |
+| 2026-12-26 | `mit_tech_review` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 207ms | 2 | `trafilatura` 2999/3000 字正文干净，未撞付费墙拦截 | 达标，待启用 |
+| 2026-12-26 | `hacker_news` | GitHub Actions (ubuntu-latest) | `hn_algolia` | 1/1 | 740ms | 10 | **抓出 2 个 Enrich 坏样本**：① 外链命中 `JavaScript is disabled` 假成功页（293 字）；② `Tell HN` 站内帖混入 HN 导航栏噪音（需优先用 Algolia `story_text`） | 达标，修坏样本后启用 |
+| 2026-12-26 | `hf_daily_papers` | GitHub Actions (ubuntu-latest) | `hf_daily_papers` | 1/1 | 262ms | 8 | 自动回退前日 `2026-12-25`；`api_abstract` 0ms 拿 1091/1764 字完整摘要 | 达标，待启用 |
+| 2026-12-26 | `github_trending` | GitHub Actions (ubuntu-latest) | `github_trending` | 1/1 | 1415ms | 10 | 直连成功未回退；`github_readme_api` 463–493ms 稳拿 3000 字 README | 达标，待启用 |
 
 ## 6. 启用与淘汰
 

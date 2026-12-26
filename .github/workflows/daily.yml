@@ -1,9 +1,10 @@
 name: AImorning Daily
 
 on:
-  schedule:
-    # 06:47 Asia/Shanghai (避开整点/10分拥堵峰，天然命中 DeepSeek Off-Peak 低谷价)
-    - cron: '47 22 * * *'
+  # M4 正式上线前暂不开启定时调度，避免未接通全链路/Secrets 时每日空跑报红；
+  # M3 验收通过后取消下方两行注释即可恢复 06:47 Asia/Shanghai（避开整点/10分拥堵峰）定时触发：
+  # schedule:
+  #   - cron: '47 22 * * *'
   workflow_dispatch:
     inputs:
       dry_run:
