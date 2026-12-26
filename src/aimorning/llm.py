@@ -7,10 +7,12 @@ import logging
 import os
 import re
 import time
+import uuid
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import httpx
 
@@ -84,6 +86,28 @@ def resolve_llm_model(
     return cfg_val or DEFAULT_MODEL
 
 
+def is_opencode_base_url(base_url: str) -> bool:
+    """严格按 hostname 判断是否为 opencode.ai 或其子域名（防止路径/仿冒域名误命中）。"""
+    host = (urlsplit(base_url.strip()).hostname or "").lower()
+    return host == "opencode.ai" or host.endswith(".opencode.ai")
+
+
+def build_default_headers(
+    base_url: str,
+    *,
+    session_id: str | None = None,
+) -> dict[str, str]:
+    """为 opencode.ai 网关按单次运行生成稳定会话头 x-opencode-session；其余端点返回空字典。"""
+    if not is_opencode_base_url(base_url):
+        return {}
+    raw_sid = (session_id or "").strip()
+    if raw_sid:
+        sid = raw_sid if raw_sid.startswith("ses_") else f"ses_{raw_sid}"
+    else:
+        sid = f"ses_{uuid.uuid4().hex}"
+    return {"x-opencode-session": sid}
+
+
 def _is_response_format_unsupported_error(exc: Exception) -> bool:
     """判断异常是否因网关/模型不支持 response_format=json_object 引起（仅对 400/422 触发回退）。"""
     status = getattr(exc, "status_code", None)
@@ -120,21 +144,26 @@ class OpenAICompatibleLLMClient:
         timeout_seconds: float = 90.0,
         max_retries: int = 1,
         use_response_format: bool = True,
+        session_id: str | None = None,
         sdk_client: Any = None,
     ) -> None:
         self.base_url = base_url
         self._use_response_format = use_response_format
+        self.default_headers = build_default_headers(base_url, session_id=session_id)
         if sdk_client is not None:
             self._client = sdk_client
         else:
             from openai import OpenAI
 
-            self._client = OpenAI(
-                api_key=api_key,
-                base_url=base_url,
-                timeout=timeout_seconds,
-                max_retries=max_retries,
-            )
+            client_kwargs: dict[str, Any] = {
+                "api_key": api_key,
+                "base_url": base_url,
+                "timeout": timeout_seconds,
+                "max_retries": max_retries,
+            }
+            if self.default_headers:
+                client_kwargs["default_headers"] = self.default_headers
+            self._client = OpenAI(**client_kwargs)
 
     def _invoke(
         self,

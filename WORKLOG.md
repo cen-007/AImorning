@@ -59,3 +59,7 @@
 ## 2026-12-26 17:20 · LLM 适配通用 OpenAI 兼容配置（OpenCode Go）与 json_object 自动回退
 - 结论：将 LLM 接入层从 DeepSeek 官方直连升级为通用 OpenAI 兼容配置（默认 `https://opencode.ai/zen/go/v1` + `deepseek-v4.1-flash`）：1）凭据优先级 `LLM_API_KEY` > 兼容回退 `DEEPSEEK_API_KEY`，`base_url` 优先级 `--base-url` > `LLM_BASE_URL` > `settings.yaml`，`model` 优先级 `--model` > `LLM_MODEL` > `settings.yaml`；2）`OpenAICompatibleLLMClient` 在网关不支持 `response_format={"type":"json_object"}` 返回 400/422 时自动记忆并降级至纯 Prompt JSON 重试，且不吞掉 401 等鉴权错误；3）同步更新 `.env.example`、`config/settings.yaml`、`daily.yml`、`probe-llm.yml`（新增 `base_url` 输入框并透传 `secrets`/`vars`）与 `tests/test_llm.py`。
 - 状态：全部离线测试、AST 守卫、YAML 与 Python 3.10/3.12 编译校验全绿，等待 CI 验货推送后运行探针 B。
+
+## 2026-12-26 17:52 · 修复 OpenCode Go 必填会话头 `x-opencode-session`
+- 结论：探针 B 实测 OpenCode Go 鉴权已通、报 `400 MissingSessionID: Request is missing x-opencode-session`。已在 `src/aimorning/llm.py` 新增按严格 hostname 匹配的 `build_default_headers()`，对 `opencode.ai` / `*.opencode.ai` 端点按单次运行客户端实例自动注入稳定且跨次唯一的 `x-opencode-session: ses_<uuid>`，非 `opencode.ai` 端点与仿冒域名不注入；同步在 `tests/test_llm.py` 补齐离线单测。
+- 状态：全部 27 项离线单测与 Python 3.10/3.12 编译全绿，等待 CI 会话验货推送并重测探针 B。

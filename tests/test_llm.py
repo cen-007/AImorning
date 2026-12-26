@@ -22,6 +22,7 @@ if str(SRC) not in sys.path:
 from aimorning.llm import (
     LLMCallResult,
     OpenAICompatibleLLMClient,
+    build_default_headers,
     extract_json_object,
     parse_score_response,
     parse_write_response,
@@ -140,6 +141,41 @@ class TestLLMProbe(unittest.TestCase):
         )
         self.assertEqual(resolve_llm_model(cfg, env={"LLM_MODEL": "m-env"}), "m-env")
         self.assertEqual(resolve_llm_model(cfg, env={}), "deepseek-v4.1-flash")
+
+    def test_opencode_session_header_injection_and_scope(self) -> None:
+        # 1. opencode.ai 端点自动注入 x-opencode-session: ses_<unique>，同实例稳定、跨实例不同
+        c1 = OpenAICompatibleLLMClient(
+            api_key="test-key",
+            base_url="https://opencode.ai/zen/go/v1",
+        )
+        c2 = OpenAICompatibleLLMClient(
+            api_key="test-key",
+            base_url="https://opencode.ai/zen/go/v1",
+        )
+        sid1 = c1.default_headers.get("x-opencode-session", "")
+        sid2 = c2.default_headers.get("x-opencode-session", "")
+        self.assertTrue(sid1.startswith("ses_") and len(sid1) > 10)
+        self.assertTrue(sid2.startswith("ses_") and len(sid2) > 10)
+        self.assertNotEqual(sid1, sid2)
+        # 真实 OpenAI SDK 客户端 default_headers 已注入该稳定会话头
+        self.assertEqual(c1._client.default_headers.get("x-opencode-session"), sid1)
+        self.assertEqual(c1._client.default_headers.get("x-opencode-session"), sid1)
+
+        # 子域名也支持
+        sub_headers = build_default_headers("https://api.opencode.ai/v1")
+        self.assertTrue(sub_headers.get("x-opencode-session", "").startswith("ses_"))
+
+        # 2. 非 opencode.ai 端点及仿冒域名绝不注入该头
+        for other_url in (
+            "https://api.deepseek.com",
+            "https://api.openai.com/v1",
+            "https://evil-opencode.ai/v1",
+            "https://example.com/opencode.ai/v1",
+        ):
+            self.assertEqual(build_default_headers(other_url), {})
+            other_client = OpenAICompatibleLLMClient(api_key="test-key", base_url=other_url)
+            self.assertEqual(other_client.default_headers, {})
+            self.assertNotIn("x-opencode-session", other_client._client.default_headers)
 
     def test_openai_client_response_format_fallback_and_sticky_disable(self) -> None:
         from types import SimpleNamespace
