@@ -421,7 +421,7 @@ def parse_write_response(
     return {"brief": brief_items, "items": parsed_items, "trend": trend_obj}, stats
 
 
-def _build_score_user_prompt(candidates: Sequence[Candidate]) -> str:
+def build_score_user_prompt(candidates: Sequence[Candidate]) -> str:
     compact = [
         {
             "id": c.id,
@@ -442,7 +442,7 @@ def _build_score_user_prompt(candidates: Sequence[Candidate]) -> str:
     )
 
 
-def _build_write_user_prompt(
+def build_write_user_prompt(
     items: Sequence[ScoredItem],
     *,
     brief_ids: Sequence[str],
@@ -470,6 +470,10 @@ def _build_write_user_prompt(
     return "以下是已补全正文/摘要的入围条目，请严格按写作红线输出 JSON：\n\n" + json.dumps(
         body, ensure_ascii=False, indent=2
     )
+
+
+_build_score_user_prompt = build_score_user_prompt
+_build_write_user_prompt = build_write_user_prompt
 
 
 def _pick_probe_write_subset(scored: Sequence[ScoredItem], top_n: int) -> list[ScoredItem]:
@@ -519,17 +523,18 @@ def _run_write_single(
     write_prompt: str,
     selected: Sequence[ScoredItem],
     temperature: float,
+    max_tokens: int,
     guardrails: dict[str, Any],
 ) -> dict[str, Any]:
     brief_ids = [s.candidate.id for s in selected[:3]]
-    user_prompt = _build_write_user_prompt(selected, brief_ids=brief_ids, include_trend=True)
+    user_prompt = build_write_user_prompt(selected, brief_ids=brief_ids, include_trend=True)
     try:
         call = client.complete_json(
             model=model,
             system_prompt=write_prompt,
             user_prompt=user_prompt,
             temperature=temperature,
-            max_tokens=8192,
+            max_tokens=max_tokens,
         )
         parsed_json = extract_json_object(call.content)
         result, stats = parse_write_response(
@@ -759,7 +764,8 @@ def run_llm_probe(
     base_url = resolve_llm_base_url(llm_cfg, override=base_url_override)
     model = resolve_llm_model(llm_cfg, override=model_override)
     max_candidates = int(llm_cfg.get("max_candidates", 70))
-    max_tokens_score = int(llm_cfg.get("max_tokens_score", 8192))
+    max_tokens_score = int(llm_cfg.get("max_tokens_score", 16384))
+    max_tokens_write = int(llm_cfg.get("max_tokens_write", 16384))
     temp_score = float(llm_cfg.get("temperature_score", 0.1))
     temp_write = float(llm_cfg.get("temperature_write", 0.3))
 
@@ -883,6 +889,7 @@ def run_llm_probe(
             write_prompt=write_prompt,
             selected=selected,
             temperature=temp_write,
+            max_tokens=max_tokens_write,
             guardrails=guardrails,
         )
     ]

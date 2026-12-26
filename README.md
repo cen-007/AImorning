@@ -10,9 +10,11 @@
 
 ## 当前状态（2026-12-26）
 
-- **Phase 0 架构收敛完成（ADR-0003）**：保留极简强类型 Event Sourcing 底座、邮件/网页解耦模板与三阶段可重放 `daily.yml`；已删除 `admin.html`、`topics.html.j2`、`keywords.{py,yaml}`、`docs/review-prep.md`，修复同日重跑健康投影误报与 `daily.yml` Git 提交流程 Bug，并补齐防 AI 偏移架构守卫测试
-- **离线验证通过**：M0 骨架、Golden 模板门禁与架构守卫测试在 Python 3.10+ 全绿；**尚未编写真实网络抓取/LLM/发信代码，尚未实测**
-- **下一步**：启动首批 8 源在 GitHub Actions 真实网络环境下的采集/正文抽取/DeepSeek/QQ SMTP 最小探针证伪，再进入 M1+M2 业务实现
+- **Phase 0 收敛 + M1/M2 `--dry-run` 样刊闭环代码完成**：
+  - **探针 A（云端实测通过）**：首批 8 源在 GitHub Actions 上 **8/8 全部通过**并已启用，2 个真实 Enrich 坏样本（`JavaScript is disabled` 假成功页、`Tell HN` 站内帖）已落盘回归修复；
+  - **探针 B（云端实测通过）**：LLM 层已升级为**通用 OpenAI 兼容接口**（默认对接 OpenCode Go：`https://opencode.ai/zen/go/v1` + `deepseek-v4.1-flash` + 自动注入 `x-opencode-session` + `json_object` 自动回退），同时支持通过环境变量 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`（兼容回退 `DEEPSEEK_API_KEY`）一键回切 DeepSeek 官方直连；实测 Pass 0 35/35 召回，Pass 1 `single` 写作 29.2s 10/10 召回零越界，双 `max_tokens` 已放宽至 `16384`；
+  - **M2 端到端闭环**：`filter → rank → enrich → summarize(single) → render` 已打通 `run --dry-run` 与 Live `generate → render`（含同日 `--force` 防误杀与已送达幂等守卫），全部离线测试、AST 单向写入守卫与 Python 3.10/3.12 编译全绿；
+- **下一步（S1 → S2 → S3 → S4）**：推上远端跑通 S1 云端首份真实 `daily.yml (dry_run=true)` 样刊审阅 → S2 实现 `deliver.py` 并做探针 C 发信证伪 → S3 探测启用 `batch=2` 补齐三板块配额 → S4 开启每日定时上线。
 
 ## 文档
 
@@ -27,34 +29,51 @@
 | [decisions/2026-12-26-v1.2收敛重构.md](decisions/2026-12-26-v1.2收敛重构.md) | ADR-0003：Phase 0 收敛重构、极简强类型 Event Sourcing 与 CI Bug 修复 |
 | [WORKLOG.md](WORKLOG.md) | 工作日志（共享 vault 项目日志页的普通镜像；权威实体在 Obsidian vault） |
 
-## M0 骨架速览（v1.2 收敛版）
+## 仓库结构速览（v1.2 · M2 闭环）
 
 ```text
 AImorning/
   pyproject.toml                  # 6 个运行时依赖（含 trafilatura）+ pytest，兼容 Python >=3.10
-  .env.example / .gitignore
+  .env.example / .gitignore / .gitattributes
   config/
-    settings.yaml                 # LLM / 配额 / 健康止损 / 90 天扫描 / 渲染 / 交付
-    sources.yaml                  # 16 核心源（batch 1/2）+ 3 备选源（实测前均为 enabled: false）
+    settings.yaml                 # 通用 OpenAI 兼容 LLM（默认 OpenCode Go）/ 配额 / 健康止损 / 渲染 / 交付
+    sources.yaml                  # 16 核心源（batch 1 的 8 源已实测启用）+ 3 备选源
   src/aimorning/
-    __main__.py  cli.py           # run --stage / collect / rebuild-state / trace
+    __main__.py  cli.py           # run --stage / collect / probe-llm / rebuild-state / trace
     models.py                     # 业务数据契约 + 4 个强类型不可变 Event 与向后兼容反序列化
     event_store.py                # Append-Only JSONL 事件溯源 + 纯函数投影（同日归并）
+    http.py  adapters.py          # 统一 HTTP 重试客户端 + rss/hn_algolia/hf_daily_papers/github_trending
+    collect.py  filter.py         # 并发采集、反爬假成功拦截、24h/48h 分池与并查集预聚类
+    llm.py  rank.py               # 通用 OpenAI 兼容客户端（OpenCode Go / DeepSeek 可切）+ Pass 0 选品
+    enrich.py  summarize.py       # 并发正文/README 补全（僵尸仓替换）+ single 模式写作与局部重写
+    render.py  pipeline.py        # Markdown/邮件 HTML/独立静态站渲染 + 端到端编排（deliver 待 S2）
     envfile.py  logging_setup.py  # 零依赖 .env 解析 + 敏感凭据自动脱敏
     normalize.py  state.py        # URL/标题归一 / 派生状态只读查询与原子写盘 / 7 日体检
-    pipeline.py                   # 分阶段编排骨架与 dry-run 隔离契约（待接入 M1+M2 业务模块）
     prompts/                      # score.md / write.md / critic.md（与 models.py 1:1 对齐）
   templates/
     email.html.j2                 # 保守邮件专用内联模板（<100KB，与网页解耦）
     site/                         # 独立网页主题：base/post/index/feed.xml/style.css
   .github/workflows/
-    ci.yml                        # Push/PR 门禁（YAML + 单测 + Golden 模板 + 架构守卫 + 密钥扫描）
-    daily.yml                     # 06:47 CST 三阶段发布（归档部署 Pages → 发信 + 单阶段重放 + 告警）
+    ci.yml                        # Push/PR 门禁（YAML + compileall + 单测 + Golden 模板 + 架构守卫 + 密钥扫描）
+    daily.yml                     # 三阶段发布（S4 上线前暂挂 schedule，支持 dry-run Step Summary 直显）
     probe-sources.yml             # 手动触发信源探针（workflow_dispatch）
+    probe-llm.yml                 # 手动触发 LLM 探针 B（workflow_dispatch）
   tests/
-    test_m0_skeleton.py           # 离线单测与 Golden 模板门禁
+    fixtures/                     # 离线测试样本与真实坏样本回归（CF 拦截页 / JS 禁用页 / Tell HN / 截断 JSON）
+    test_m0_skeleton.py           # M0 骨架与 Golden 模板门禁
     test_architecture_guard.py    # 事件强类型/版本兼容、重放幂等与 AST 单向写入守卫
+    test_collect.py               # M1 采集适配器与探针 A 坏样本回归
+    test_llm.py                   # 通用 OpenAI 兼容客户端、会话头与探针 B 单测
+    test_m2_pipeline.py           # M2 端到端 dry-run / Live generate+render / 幂等守卫单测
 ```
+
+### LLM 端点切换说明（OpenCode Go ↔ DeepSeek 官方直连）
+
+默认配置指向 OpenCode Go（`config/settings.yaml`：`base_url=https://opencode.ai/zen/go/v1`，`model=deepseek-v4.1-flash`，代码自动按单次运行注入 `x-opencode-session` 并在网关不支持 `json_object` 时自动回退）。如需一键回切 DeepSeek 官方直连或其他 OpenAI 兼容网关，无需改代码，仅配置环境变量（或在 GitHub Repository Secrets/Variables 中设置）即可覆盖：
+
+- `LLM_API_KEY`（优先级高于兼容项 `DEEPSEEK_API_KEY`）
+- `LLM_BASE_URL`（如 `https://api.deepseek.com`；非 `opencode.ai` 域名自动不注入会话头）
+- `LLM_MODEL`（如 `deepseek-flash` / `deepseek-chat`）
 
 ### 本地快速验证（离线）
 
@@ -75,7 +94,7 @@ pytest -q
 - 工作日 16–20 条：AI 6–8、科技创新 5–7、GitHub 5
 - 周末由 LLM 按素材密度自动挑重点：每类 3–5 条，总量不超过 10 条
 - 信源分层：官方一手 > 英文科技/工程分析 & Techmeme 雷达 > 社区信号（HN/Lobsters/HF/GitHub） > 中文补漏（默认 0–2 条）
-- 流水线：元数据采集 → 预筛去重 → `deepseek-flash` 全局打分聚类 → 入围项正文/README 补全（`trafilatura`/GitHub API）→ 正文写作（Pass 2 Critic 默认关闭按需开启）
+- 流水线：元数据采集 → 预筛去重 → OpenAI 兼容 LLM（默认 OpenCode Go `deepseek-v4.1-flash`，可一键回切官方 DeepSeek）全局打分聚类 → 入围项正文/README 补全（`trafilatura`/GitHub API）→ `single` 模式正文写作（Pass 2 Critic 默认关闭按需开启）
 - 结构：今日速览 → AI → 科技创新 → GitHub → 趋势观察（有信号才写）→ 文末健康条
 - 去重：同一事件只出现一次，优先链接一手原文
 - 推送：QQ 邮箱 HTML 全文（可切 Resend）；失败时 PushPlus 发 1 条速览+目录+Pages 链接

@@ -63,3 +63,12 @@
 ## 2026-12-26 17:52 · 修复 OpenCode Go 必填会话头 `x-opencode-session`
 - 结论：探针 B 实测 OpenCode Go 鉴权已通、报 `400 MissingSessionID: Request is missing x-opencode-session`。已在 `src/aimorning/llm.py` 新增按严格 hostname 匹配的 `build_default_headers()`，对 `opencode.ai` / `*.opencode.ai` 端点按单次运行客户端实例自动注入稳定且跨次唯一的 `x-opencode-session: ses_<uuid>`，非 `opencode.ai` 端点与仿冒域名不注入；同步在 `tests/test_llm.py` 补齐离线单测。
 - 状态：全部 27 项离线单测与 Python 3.10/3.12 编译全绿，等待 CI 会话验货推送并重测探针 B。
+
+## 2026-12-26 18:10 · M2 端到端 `--dry-run` 样刊闭环与双 `max_tokens` 扩容
+- 结论：基于探针 B 云端实测（OpenCode Go + `deepseek-v4.1-flash` + `json_object`，Pass 0 35/35 召回 5344 tokens，Pass 1 `single` 29.2s 10/10 召回 5381 tokens 零越界），完成 M2 端到端垂直切片：1）`settings.yaml` 与 `llm.py` 定型 `single` 写作并将 `max_tokens_score` / `max_tokens_write` 统一放宽至 `16384`；2）新增 `filter.py`（24h/48h 分池、`seen` 去重、并查集预聚类、轮转截断）、`rank.py`（单次全局打分含遗漏补评 1 次 + 工作日/周末配额与一手占比替换）、`enrich.py`（并发正文/README 补全 + 僵尸/空 README 候补替换）、`summarize.py`（`single` 写作 + 弹性字数局部重写 + 趋势门槛校验）、`render.py`（Markdown / 邮件 HTML / 独立静态站全量构建）；3）打通 `pipeline.py` `run --dry-run`（输出 `out/YYYY-MM-DD.{md,html}`、`out/run-YYYY-MM-DD.json`、`out/events-YYYY-MM-DD.jsonl`，零污染 `events/state/archive/site`）与 Live `generate`→`render` 路径，并在 `daily.yml` 干跑阶段增加 Step Summary 样刊直显；4）新增 `tests/test_m2_pipeline.py` 全离线覆盖。
+- 产出：新增 `src/aimorning/{filter,rank,enrich,summarize,render}.py`、`tests/test_m2_pipeline.py`；更新 `config/settings.yaml`、`src/aimorning/{llm,pipeline}.py`、`.github/workflows/daily.yml`、`WORKLOG.md`。
+- 状态：全部离线测试、AST 单向写入守卫、YAML 与 Python 3.10/3.12 编译全绿；下一步切回 CI 会话跑门禁并 push，在 Actions 跑一次 `daily.yml (dry_run=true)` 审阅首份真实样刊，随后进入探针 C（QQ SMTP / Resend）与 M3 投递闭环。
+
+## 2026-12-26 18:35 · S1 前 4 项 Bug 收口与 OpenCode Go 文档同步
+- 结论：按审查清单在 S1 推送前完成全部 A 类 4 项 Bug 修复与 B3 文档同步：1）`filter.py` 新增 `exclude_seen_date`、`pipeline.py` Live 生成传入 `cfg.date`，修复同日 `--force` 重跑被当日 `state/seen.json` 误杀问题；2）`pipeline.py` Live `generate` 入口新增 `is_already_delivered` 幂等跳过（未传 `--force` 且当日已送达时 0 HTTP / 0 LLM 直接退出 0）；3）`daily.yml` 干跑分支先写 `publish_pages=false`/`should_deliver=false` 再执行 Python，确保干跑中途失败也能上传 `out/` 排障产物；4）`pipeline.py` 非 `dry_run` 调用未实现的 `stage=deliver` 改为显式返回 `EXIT_ERROR (1)` 杜绝假绿灯；5）在 `README.md` 与 ADR-0003（§4）补齐 OpenCode Go 通用 OpenAI 兼容配置、一键回切 DeepSeek 官方直连说明及 S1–S4 防偏移边界。
+- 状态：全部 33 项离线单测、AST 守卫、双版本编译与 YAML 校验全绿，等待 CI 会话验货推送并触发 S1 首份云端 `--dry-run` 样刊审阅。

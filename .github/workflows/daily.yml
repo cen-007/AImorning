@@ -83,9 +83,9 @@ jobs:
           IS_DRY="${{ github.event_name == 'workflow_dispatch' && inputs.dry_run }}"
 
           if [ "$IS_DRY" = "true" ]; then
-            python -m aimorning run --dry-run --date "$TARGET_DATE"
             echo "publish_pages=false" >> "$GITHUB_OUTPUT"
             echo "should_deliver=false" >> "$GITHUB_OUTPUT"
+            python -m aimorning run --dry-run --date "$TARGET_DATE"
           elif [ "$STAGE" = "deliver_only" ]; then
             echo "Skipping generation/render for deliver_only replay"
             echo "publish_pages=false" >> "$GITHUB_OUTPUT"
@@ -103,6 +103,14 @@ jobs:
             python -m aimorning run --stage render --date "$TARGET_DATE"
             echo "publish_pages=true" >> "$GITHUB_OUTPUT"
             echo "should_deliver=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Publish dry-run digest preview to Step Summary
+        if: steps.run_generate.outputs.publish_pages == 'false' && steps.run_generate.outputs.should_deliver == 'false' && always()
+        run: |
+          MD_FILE="out/${{ steps.run_generate.outputs.target_date }}.md"
+          if [ -f "$MD_FILE" ]; then
+            cat "$MD_FILE" >> "$GITHUB_STEP_SUMMARY"
           fi
 
       - name: Upload dry-run artifacts

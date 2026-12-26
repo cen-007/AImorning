@@ -7,7 +7,8 @@ llm:
   critic_enabled: false                    # 默认关闭 Pass 2 审校，Pass 1 跑稳后按需开启
   critic_model: deepseek-v4.1-flash        # 开启审校时可切换更高阶模型
   max_candidates: 70
-  max_tokens_score: 8192                   # 待探针 B Actions 实测后按需调优
+  max_tokens_score: 16384                  # 探针 B 实测 35 条占 5344 tokens，满载 70 条放宽至 16384 防截断
+  max_tokens_write: 16384                  # single 模式 10 条占 5381 tokens，满载 20 条放宽至 16384 防截断
   temperature_score: 0.1
   temperature_write: 0.3
   temperature_critic: 0.1

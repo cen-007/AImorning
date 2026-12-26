@@ -1,34 +1,57 @@
-"""AImorning v1.2 收敛版流水线编排骨架（极简强类型事件溯源 + 分阶段重放）。
+"""AImorning v1.2 收敛版流水线编排（极简强类型事件溯源 + 端到端 --dry-run 样刊闭环）。
 
 阶段与持久化契约：
   stage=generate:
-    1. Collect    — 并发抓取元数据，追加 SourceChecked 强类型事件（单源失败记录并跳过）
-    2. Normalize  — 时区、canonical URL、标题归一、GitHub 时间特例
-    3. Prefilter  — 24h/48h 时间窗、预聚类、读取 state/seen.json 去重
-    4. Rank       — DeepSeek 全局打分聚类 + 配额选品
-    5. Enrich     — 仅对入围 16–20 条并发抓前 3000 字正文(trafilatura)/GitHub README
-    6. Summarize  — 基于真实正文写作 + 弹性字数验收（Pass 2 Critic 由 llm.critic_enabled 控制）
-    7. Persist    — live 模式：追加 events/YYYY-MM/YYYY-MM-DD.jsonl，写入
-                    archive/YYYY-MM/YYYY-MM-DD.{md,json}，调用 event_store 重建 state/；
+    1. Collect    — 并发抓取已启用信源元数据，生成 SourceChecked 强类型事件
+    2. Prefilter  — 24h/48h 时间窗分池、并查集预聚类、轮转截断（live 读 state/seen.json，dry-run 不读不写）
+    3. Rank       — OpenAI 兼容 LLM 单次全局打分聚类 + 工作日/周末配额与一手占比选品
+    4. Enrich     — 仅对入围 16–20 条并发抓前 3000 字正文(trafilatura)/GitHub README
+    5. Summarize  — single 模式 Pass 1 写作 + 弹性字数局部重写 + 趋势观察校验
+    6. Persist    — live 模式：通过 event_store.append_event 追加 events/，写入
+                    archive/YYYY-MM/YYYY-MM-DD.{md,json}，调用 rebuild_and_write_projections 重建 state/；
                     dry-run 模式：绝不污染 events/、archive/、state/，
-                    预览产物写 out/，调试事件流统一写 out/events-YYYY-MM-DD.jsonl
+                    预览产物写 out/YYYY-MM-DD.{md,html} 与 out/run-YYYY-MM-DD.json，
+                    调试事件流写 out/events-YYYY-MM-DD.jsonl
   stage=render:
-    8. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 强契约快照渲染 templates/site/
+    7. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 强契约快照全量渲染 templates/site/
   stage=deliver:
-    9. Deliver    — Pages 上线后发邮件（templates/email.html.j2，QQ SMTP / Resend）；
-                    失败时 PushPlus 发 1 条补发卡片；追加 DeliveryAttempted 事件并重建 state/
+    8. Deliver    — M3 接入邮件主发（QQ SMTP / Resend）+ PushPlus 单条补发与 DeliveryAttempted 事件
 """
 
 from __future__ import annotations
 
 import logging
+import os
+import time
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from datetime import datetime
 from pathlib import Path
-from typing import Literal
+from typing import Any, Literal
+
+from aimorning.event_store import append_event, rebuild_and_write_projections
+from aimorning.models import (
+    HealthSummary,
+    IssueGenerated,
+    ItemPublished,
+    SourceChecked,
+)
+from aimorning.normalize import now_shanghai
+from aimorning.state import (
+    atomic_write_json,
+    detect_unhealthy_sources,
+    is_already_delivered,
+    read_json_or_default,
+)
 
 logger = logging.getLogger(__name__)
 
 Stage = Literal["full", "generate", "render", "deliver"]
+
+EXIT_OK = 0
+EXIT_ERROR = 1
+EXIT_GENERATION_FAILED = 3
 
 
 @dataclass(frozen=True)
@@ -106,13 +129,401 @@ def run_llm_probe_only(
     return exit_code
 
 
-def run_daily_pipeline(cfg: PipelineConfig) -> int:
-    """完整每日流水线与单阶段重放入口占位（将在 M1+M2 敏捷闭环接入真实模块）。"""
+def _load_settings_optional(config_dir: Path) -> dict[str, Any]:
+    path = config_dir / "settings.yaml"
+    if not path.is_file():
+        return {}
+    try:
+        from aimorning.collect import load_yaml_mapping
+
+        return load_yaml_mapping(path)
+    except ImportError:
+        return {}
+
+
+def _run_generate_stage(
+    cfg: PipelineConfig,
+    *,
+    llm_client: Any = None,
+    http_transport: Any = None,
+    extractor_fn: Callable[[str], str | None] | None = None,
+    now: datetime | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    templates_dir: Path | None = None,
+) -> int:
+    from aimorning.collect import fetch_single_source, load_yaml_mapping
+    from aimorning.enrich import enrich_selected_items
+    from aimorning.filter import prefilter_and_dedupe
+    from aimorning.llm import (
+        OpenAICompatibleLLMClient,
+        resolve_llm_api_key,
+        resolve_llm_base_url,
+        resolve_llm_model,
+    )
+    from aimorning.rank import score_candidates, select_items
+    from aimorning.render import render_dry_run_outputs, render_markdown
+    from aimorning.summarize import summarize_report
+
+    # Live 幂等守卫：未传 --force 且当日已送达时直接跳过，避免重复调 LLM 与覆写当日归档
+    if not cfg.dry_run and not cfg.force:
+        sent_state = read_json_or_default(cfg.state_dir / "sent.json", {"days": {}})
+        if is_already_delivered(sent_state, cfg.date):
+            logger.info(
+                "当日 %s 已完成投递（幂等跳过 generate 阶段；如需强制重跑请传 --force）",
+                cfg.date,
+            )
+            return EXIT_OK
+
+    t0 = time.monotonic()
+    settings = load_yaml_mapping(cfg.config_dir / "settings.yaml")
+    sources_cfg = load_yaml_mapping(cfg.config_dir / "sources.yaml")
+    enabled_sources = [s for s in sources_cfg.get("sources", []) if s.get("enabled")]
+    if not enabled_sources:
+        logger.error("config/sources.yaml 中无任何 enabled: true 的信源")
+        return EXIT_GENERATION_FAILED
+
+    current_now = now or now_shanghai()
+    collect_cfg = settings.get("collect", {})
+    llm_cfg = settings.get("llm", {})
+    health_cfg = settings.get("health", {})
+    shortfall_cfg = settings.get("shortfall", {})
+    retention_cfg = settings.get("retention", {})
+    render_cfg = settings.get("render", {})
+    deliver_cfg = settings.get("deliver", {})
+
+    max_workers = max(1, int(collect_cfg.get("max_workers", 6)))
+    github_token = os.environ.get("GITHUB_TOKEN") or None
+
+    # 1. Collect（并发抓取所有已启用信源）
+    def _collect_one(src: dict[str, Any]) -> Any:
+        return fetch_single_source(
+            src,
+            settings=settings,
+            target_date=cfg.date,
+            now=current_now,
+            transport=http_transport,
+            github_token=github_token,
+            probe_enrich=0,
+            sleep_fn=sleep_fn,
+        )
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(enabled_sources))) as pool:
+        probe_results = list(pool.map(_collect_one, enabled_sources))
+
+    source_events = [
+        SourceChecked(
+            source_id=r.source_id,
+            ok=r.ok,
+            candidates=r.candidates_count,
+            latency_ms=r.latency_ms,
+            stale=r.stale,
+            newest_item_at=r.newest_item_at,
+            error=r.error,
+        )
+        for r in probe_results
+    ]
+    raw_candidates = [cand for r in probe_results for cand in r.candidates]
+    sources_ok = sum(1 for r in probe_results if r.ok)
+    sources_total = len(probe_results)
+
+    # 2. Prefilter & Pre-dedupe（dry-run 不读不写 state/seen.json）
+    seen_entries: list[dict[str, Any]] = []
+    if not cfg.dry_run:
+        seen_state = read_json_or_default(cfg.state_dir / "seen.json", {"entries": []})
+        seen_entries = list(seen_state.get("entries", []))
+
+    filtered_candidates, filter_stats = prefilter_and_dedupe(
+        raw_candidates,
+        now=current_now,
+        settings=settings,
+        seen_entries=seen_entries,
+        exclude_seen_date=None if cfg.dry_run else cfg.date,
+    )
+
+    run_id = f"{'dry' if cfg.dry_run else 'live'}-{cfg.date}"
+    event_file_override = dry_run_event_file(cfg.out_dir, cfg.date) if cfg.dry_run else None
+    event_root = cfg.out_dir if cfg.dry_run else cfg.events_dir
+
+    abort_min = int(shortfall_cfg.get("abort_min_total_candidates", 5))
+    if len(filtered_candidates) < abort_min:
+        logger.error(
+            "预筛有效候选仅 %d 条（低于止损阈值 %d），中止本次生成",
+            len(filtered_candidates),
+            abort_min,
+        )
+        for ev in source_events:
+            append_event(
+                event_root,
+                run_id=run_id,
+                target_date=cfg.date,
+                event=ev,
+                file_path=event_file_override,
+            )
+        return EXIT_GENERATION_FAILED
+
+    # 3. 构造或注入 LLM 客户端
+    client = llm_client
+    model = resolve_llm_model(llm_cfg)
+    base_url = resolve_llm_base_url(llm_cfg)
+    if client is None:
+        api_key = resolve_llm_api_key()
+        if not api_key:
+            logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY）")
+            return EXIT_ERROR
+        client = OpenAICompatibleLLMClient(
+            api_key=api_key,
+            base_url=base_url,
+            timeout_seconds=float(llm_cfg.get("timeout_seconds", 90)),
+            max_retries=int(llm_cfg.get("max_retries", 1)),
+        )
+
+    # 4. Pass 0 全局打分与配额选品
+    scored, score_stats = score_candidates(
+        client,
+        filtered_candidates,
+        model=model,
+        temperature=float(llm_cfg.get("temperature_score", 0.1)),
+        max_tokens=int(llm_cfg.get("max_tokens_score", 16384)),
+    )
+    selected, github_reserve, select_meta = select_items(
+        scored,
+        target_date=cfg.date,
+        settings=settings,
+    )
+    if not selected:
+        logger.error("打分与阈值筛选后无入选条目（qualified=%d），中止生成", select_meta["qualified_count"])
+        return EXIT_GENERATION_FAILED
+
+    # 5. Enrich（仅对入围条目并发补全正文/README）
+    enriched_selected, enrich_stats = enrich_selected_items(
+        selected,
+        now=current_now,
+        settings=settings,
+        github_reserve=github_reserve,
+        github_token=github_token,
+        transport=http_transport,
+        extractor_fn=extractor_fn,
+        sleep_fn=sleep_fn,
+    )
+    if not enriched_selected:
+        logger.error("Enrich 过滤后无可用入选条目，中止生成")
+        return EXIT_GENERATION_FAILED
+
+    # 6. 汇总健康告警（仅当期/历史只读检查）
+    warnings: list[str] = []
+    if not cfg.dry_run:
+        health_state = read_json_or_default(cfg.state_dir / "health.json", {"sources": {}})
+        warnings.extend(
+            detect_unhealthy_sources(
+                health_state,
+                consecutive_fail_alert=int(health_cfg.get("consecutive_fail_alert", 3)),
+                zero_output_days_alert=int(health_cfg.get("zero_output_days_alert", 7)),
+            )
+        )
+    for r in probe_results:
+        if not r.ok:
+            msg = f"{r.source_id} 本次抓取失败"
+            if msg not in warnings:
+                warnings.append(msg)
+        elif r.stale:
+            msg = f"{r.source_id} 疑似停更（超过新鲜度阈值）"
+            if msg not in warnings:
+                warnings.append(msg)
+
+    status_label = "正常"
+    if select_meta.get("shortfall") or sources_ok < sources_total:
+        status_label = "降级"
+
+    site_base = str(deliver_cfg.get("site_base_url") or "").rstrip("/")
+    page_url = f"{site_base}/posts/{cfg.date}.html" if site_base else None
+    fh_count = sum(1 for s in enriched_selected if s.candidate.tier in ("T1", "T2"))
+    first_hand_ratio = round(fh_count / len(enriched_selected), 4) if enriched_selected else 0.0
+
+    # 7. Pass 1 写作（single 模式）
+    health_summary = HealthSummary(
+        status_label=status_label,
+        sources_ok=sources_ok,
+        sources_total=sources_total,
+        critic_fixes=0,
+        elapsed_seconds=max(1, int(time.monotonic() - t0)),
+        warnings=warnings,
+    )
+    report, write_stats = summarize_report(
+        client,
+        enriched_selected,
+        target_date=cfg.date,
+        settings=settings,
+        model=model,
+        health=health_summary,
+        page_url=page_url,
+        first_hand_ratio=first_hand_ratio,
+    )
+    if report.health is not None:
+        report.health.elapsed_seconds = max(1, int(time.monotonic() - t0))
+
+    # 8. Event Sourcing 追加事件 + 产物落盘
+    md_arch_path, json_arch_path = archive_paths_for_date(cfg.archive_dir, cfg.date)
+    snapshot_rel = f"archive/{cfg.date[:7]}/{cfg.date}.json"
+    all_events: list[Any] = [
+        *source_events,
+        IssueGenerated(
+            date=cfg.date,
+            items_count=report.total_items,
+            first_hand_ratio=report.first_hand_ratio,
+            critic_fixes=0,
+            snapshot_path=snapshot_rel,
+        ),
+        *[
+            ItemPublished(
+                canonical_url=item.canonical_url,
+                title_original=item.title_original,
+                title_zh=item.title_zh,
+                section=item.section,
+                source_id=item.id.split("#", 1)[0],
+                tier=(
+                    next(
+                        (s.candidate.tier for s in enriched_selected if s.candidate.id == item.id),
+                        "T3",
+                    )
+                ),
+                event_cluster=item.event_cluster,
+            )
+            for item in report.all_items
+        ],
+    ]
+
+    for ev in all_events:
+        append_event(
+            event_root,
+            run_id=run_id,
+            target_date=cfg.date,
+            event=ev,
+            file_path=event_file_override,
+        )
+
+    run_meta = {
+        "date": cfg.date,
+        "dry_run": cfg.dry_run,
+        "base_url": base_url,
+        "model": model,
+        "sources_ok": sources_ok,
+        "sources_total": sources_total,
+        "filter": filter_stats,
+        "score": score_stats,
+        "select": select_meta,
+        "enrich": enrich_stats,
+        "write": write_stats,
+        "elapsed_seconds": report.health.elapsed_seconds if report.health else 0,
+    }
+
+    if cfg.dry_run:
+        outputs = render_dry_run_outputs(
+            report,
+            cfg.out_dir,
+            run_meta=run_meta,
+            templates_dir=templates_dir,
+            max_bytes=int(render_cfg.get("email_max_bytes", 102400)),
+        )
+        logger.info(
+            "Dry-run 样刊已生成：%s, %s, %s",
+            outputs["md"],
+            outputs["html"],
+            event_file_override,
+        )
+        return EXIT_OK
+
+    # Live 模式：写强契约归档快照 + Markdown，并由 event_store 单向投影更新 state/
+    md_arch_path.parent.mkdir(parents=True, exist_ok=True)
+    md_arch_path.write_text(render_markdown(report), encoding="utf-8")
+    atomic_write_json(json_arch_path, report.to_dict())
+    rebuild_and_write_projections(
+        cfg.events_dir,
+        cfg.state_dir,
+        today=cfg.date,
+        scan_days=int(retention_cfg.get("scan_days", 90)),
+        seen_days=int(retention_cfg.get("seen_days", 7)),
+        health_days=int(retention_cfg.get("health_days", 7)),
+    )
+    logger.info("Live 成稿已归档至 %s 并重建 state 投影", json_arch_path)
+    return EXIT_OK
+
+
+def _run_render_stage(cfg: PipelineConfig, *, templates_dir: Path | None = None) -> int:
+    from aimorning.render import render_site_from_archives
+
+    settings = _load_settings_optional(cfg.config_dir)
+    render_cfg = settings.get("render", {})
+    deliver_cfg = settings.get("deliver", {})
+    retention_cfg = settings.get("retention", {})
+
+    target_site_dir = (cfg.out_dir / "site") if cfg.dry_run else cfg.site_dir
+    stats = render_site_from_archives(
+        cfg.archive_dir,
+        target_site_dir,
+        site_theme=str(render_cfg.get("site_theme", "site")),
+        site_base_url=str(deliver_cfg.get("site_base_url", "")),
+        generate_rss=bool(render_cfg.get("generate_rss", True)),
+        scan_days=int(retention_cfg.get("scan_days", 90)),
+        today=cfg.date,
+        templates_dir=templates_dir,
+    )
+    logger.info("静态站渲染完成 (%s): %s", target_site_dir, stats)
+    return EXIT_OK
+
+
+def run_daily_pipeline(
+    cfg: PipelineConfig,
+    *,
+    llm_client: Any = None,
+    http_transport: Any = None,
+    extractor_fn: Callable[[str], str | None] | None = None,
+    now: datetime | None = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    templates_dir: Path | None = None,
+) -> int:
+    """每日早报主流水线与单阶段重放入口。"""
     logger.info(
-        "M0 骨架占位：run 流水线尚未接入业务模块 (date=%s, stage=%s, dry_run=%s, force=%s)",
+        "执行流水线 (date=%s, stage=%s, dry_run=%s, force=%s)",
         cfg.date,
         cfg.stage,
         cfg.dry_run,
         cfg.force,
     )
-    return 0
+
+    if cfg.stage == "generate":
+        return _run_generate_stage(
+            cfg,
+            llm_client=llm_client,
+            http_transport=http_transport,
+            extractor_fn=extractor_fn,
+            now=now,
+            sleep_fn=sleep_fn,
+            templates_dir=templates_dir,
+        )
+
+    if cfg.stage == "render":
+        return _run_render_stage(cfg, templates_dir=templates_dir)
+
+    if cfg.stage == "deliver":
+        if cfg.dry_run:
+            logger.info("Dry-run 模式跳过 deliver 阶段 (date=%s)", cfg.date)
+            return EXIT_OK
+        logger.error(
+            "M3 投递模块尚未实现：禁止在非 dry-run 模式下静默通过 deliver 阶段 (date=%s)",
+            cfg.date,
+        )
+        return EXIT_ERROR
+
+    # stage == "full"
+    gen_code = _run_generate_stage(
+        cfg,
+        llm_client=llm_client,
+        http_transport=http_transport,
+        extractor_fn=extractor_fn,
+        now=now,
+        sleep_fn=sleep_fn,
+        templates_dir=templates_dir,
+    )
+    if gen_code != EXIT_OK or cfg.dry_run:
+        return gen_code
+    return _run_render_stage(cfg, templates_dir=templates_dir)
