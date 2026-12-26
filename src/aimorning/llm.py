@@ -1,4 +1,4 @@
-"""DeepSeek（OpenAI 兼容）结构化 JSON 客户端、边界校验解析器与探针 B 实测编排。"""
+"""通用 OpenAI 兼容（OpenCode Go / DeepSeek 等）结构化 JSON 客户端、边界校验解析器与探针 B 编排。"""
 
 from __future__ import annotations
 
@@ -25,6 +25,10 @@ _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
 
+DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
+DEFAULT_MODEL = "deepseek-v4.1-flash"
+
+
 @dataclass(frozen=True)
 class LLMCallResult:
     content: str
@@ -33,6 +37,64 @@ class LLMCallResult:
     prompt_tokens: int
     completion_tokens: int
     latency_ms: int
+    used_response_format: bool = True
+
+
+def resolve_llm_api_key(env: dict[str, str] | None = None) -> str | None:
+    """解析 LLM API Key：优先 LLM_API_KEY，兼容回退 DEEPSEEK_API_KEY。"""
+    source = env if env is not None else os.environ
+    for key in ("LLM_API_KEY", "DEEPSEEK_API_KEY"):
+        val = str(source.get(key) or "").strip()
+        if val:
+            return val
+    return None
+
+
+def resolve_llm_base_url(
+    llm_cfg: dict[str, Any],
+    *,
+    override: str | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """解析 base_url：CLI --base-url > 环境变量 LLM_BASE_URL > settings.yaml > 默认值。"""
+    if override and override.strip():
+        return override.strip()
+    source = env if env is not None else os.environ
+    env_val = str(source.get("LLM_BASE_URL") or "").strip()
+    if env_val:
+        return env_val
+    cfg_val = str(llm_cfg.get("base_url") or "").strip()
+    return cfg_val or DEFAULT_BASE_URL
+
+
+def resolve_llm_model(
+    llm_cfg: dict[str, Any],
+    *,
+    override: str | None = None,
+    env: dict[str, str] | None = None,
+) -> str:
+    """解析模型 ID：CLI --model > 环境变量 LLM_MODEL > settings.yaml > 默认值。"""
+    if override and override.strip():
+        return override.strip()
+    source = env if env is not None else os.environ
+    env_val = str(source.get("LLM_MODEL") or "").strip()
+    if env_val:
+        return env_val
+    cfg_val = str(llm_cfg.get("model") or "").strip()
+    return cfg_val or DEFAULT_MODEL
+
+
+def _is_response_format_unsupported_error(exc: Exception) -> bool:
+    """判断异常是否因网关/模型不支持 response_format=json_object 引起（仅对 400/422 触发回退）。"""
+    status = getattr(exc, "status_code", None)
+    if status is not None and status not in (400, 422):
+        return False
+    msg = str(exc).lower()
+    if "response_format" in msg or "json_object" in msg:
+        return True
+    if "json mode" in msg and ("not support" in msg or "unsupported" in msg or "invalid" in msg):
+        return True
+    return False
 
 
 class LLMClient(Protocol):
@@ -48,24 +110,54 @@ class LLMClient(Protocol):
 
 
 class OpenAICompatibleLLMClient:
-    """基于 openai SDK 的 DeepSeek / OpenAI 兼容 JSON 调用客户端。"""
+    """基于 openai SDK 的通用 OpenAI 兼容 JSON 调用客户端（支持 response_format 自动回退）。"""
 
     def __init__(
         self,
         *,
         api_key: str,
-        base_url: str = "https://api.deepseek.com",
+        base_url: str = DEFAULT_BASE_URL,
         timeout_seconds: float = 90.0,
         max_retries: int = 1,
+        use_response_format: bool = True,
+        sdk_client: Any = None,
     ) -> None:
-        from openai import OpenAI
+        self.base_url = base_url
+        self._use_response_format = use_response_format
+        if sdk_client is not None:
+            self._client = sdk_client
+        else:
+            from openai import OpenAI
 
-        self._client = OpenAI(
-            api_key=api_key,
-            base_url=base_url,
-            timeout=timeout_seconds,
-            max_retries=max_retries,
-        )
+            self._client = OpenAI(
+                api_key=api_key,
+                base_url=base_url,
+                timeout=timeout_seconds,
+                max_retries=max_retries,
+            )
+
+    def _invoke(
+        self,
+        *,
+        model: str,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float,
+        max_tokens: int,
+        with_response_format: bool,
+    ) -> Any:
+        kwargs: dict[str, Any] = {
+            "model": model,
+            "messages": [
+                {"role": "system", "content": system_prompt},
+                {"role": "user", "content": user_prompt},
+            ],
+            "temperature": temperature,
+            "max_tokens": max_tokens,
+        }
+        if with_response_format:
+            kwargs["response_format"] = {"type": "json_object"}
+        return self._client.chat.completions.create(**kwargs)
 
     def complete_json(
         self,
@@ -77,16 +169,36 @@ class OpenAICompatibleLLMClient:
         max_tokens: int,
     ) -> LLMCallResult:
         t0 = time.monotonic()
-        resp = self._client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=temperature,
-            max_tokens=max_tokens,
-            response_format={"type": "json_object"},
-        )
+        used_rf = self._use_response_format
+        try:
+            resp = self._invoke(
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                with_response_format=used_rf,
+            )
+        except Exception as exc:
+            if not (used_rf and _is_response_format_unsupported_error(exc)):
+                raise
+            logger.warning(
+                "网关/模型 (%s @ %s) 不支持 response_format=json_object (%s)，自动回退至纯 Prompt JSON 约束重试",
+                model,
+                self.base_url,
+                exc,
+            )
+            self._use_response_format = False
+            used_rf = False
+            resp = self._invoke(
+                model=model,
+                system_prompt=system_prompt,
+                user_prompt=user_prompt,
+                temperature=temperature,
+                max_tokens=max_tokens,
+                with_response_format=False,
+            )
+
         latency_ms = int((time.monotonic() - t0) * 1000)
         choice = resp.choices[0]
         usage = resp.usage
@@ -97,6 +209,7 @@ class OpenAICompatibleLLMClient:
             prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
             completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
             latency_ms=latency_ms,
+            used_response_format=used_rf,
         )
 
 
@@ -505,10 +618,17 @@ def _run_write_by_section(
 
 def render_llm_probe_markdown(report: dict[str, Any]) -> str:
     score_sec = report.get("score", {})
+    rf_mode = (
+        "json_object"
+        if score_sec.get("used_response_format", True)
+        else "prompt_fallback（网关不支持 json_object，已自动降级）"
+    )
     lines = [
-        f"# AImorning 探针 B（DeepSeek LLM 实测报告）· {report['date']}",
+        f"# AImorning 探针 B（OpenAI 兼容 LLM 实测报告）· {report['date']}",
         "",
+        f"- 接口地址：`{report.get('base_url', '-')}`",
         f"- 请求模型：`{report['requested_model']}`（实际返回：`{score_sec.get('actual_model', '-')}`）",
+        f"- JSON 约束模式：`{rf_mode}`",
         f"- 输入候选数：**{report['input_candidates']}**",
         "",
         "## 1. Pass 0 全局打分与聚类实测",
@@ -593,6 +713,7 @@ def run_llm_probe(
     out_dir: Path,
     candidates_file: Path | None = None,
     model_override: str | None = None,
+    base_url_override: str | None = None,
     write_top_n: int = 10,
     compare_write: bool = True,
     llm_client: LLMClient | None = None,
@@ -600,13 +721,14 @@ def run_llm_probe(
     extractor_fn: Callable[[str], str | None] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[int, dict[str, Any]]:
-    """执行探针 B：基于真实候选实测 DeepSeek 打分与写作（零副作用，仅输出到 out/）。"""
+    """执行探针 B：基于真实候选实测 OpenAI 兼容 LLM 打分与写作（零副作用，仅输出到 out/）。"""
     settings = load_yaml_mapping(config_dir / "settings.yaml")
     llm_cfg = settings.get("llm", {})
     enrich_cfg = settings.get("enrich", {})
     guardrails = settings.get("write_guardrails", {})
 
-    model = (model_override or str(llm_cfg.get("model", "deepseek-flash"))).strip()
+    base_url = resolve_llm_base_url(llm_cfg, override=base_url_override)
+    model = resolve_llm_model(llm_cfg, override=model_override)
     max_candidates = int(llm_cfg.get("max_candidates", 70))
     max_tokens_score = int(llm_cfg.get("max_tokens_score", 8192))
     temp_score = float(llm_cfg.get("temperature_score", 0.1))
@@ -624,13 +746,13 @@ def run_llm_probe(
 
     client = llm_client
     if client is None:
-        api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        api_key = resolve_llm_api_key()
         if not api_key:
-            logger.error("缺少环境变量 DEEPSEEK_API_KEY，无法调用 DeepSeek API")
+            logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY），无法调用 LLM API")
             return 1, {}
         client = OpenAICompatibleLLMClient(
             api_key=api_key,
-            base_url=str(llm_cfg.get("base_url", "https://api.deepseek.com")),
+            base_url=base_url,
             timeout_seconds=float(llm_cfg.get("timeout_seconds", 90)),
             max_retries=int(llm_cfg.get("max_retries", 1)),
         )
@@ -638,6 +760,7 @@ def run_llm_probe(
     out_dir.mkdir(parents=True, exist_ok=True)
     report: dict[str, Any] = {
         "date": target_date,
+        "base_url": base_url,
         "requested_model": model,
         "input_candidates": len(candidates),
         "score": {},
@@ -660,6 +783,7 @@ def run_llm_probe(
         report["score"] = {
             "ok": True,
             "actual_model": score_call.model,
+            "used_response_format": score_call.used_response_format,
             "finish_reason": score_call.finish_reason,
             "latency_ms": score_call.latency_ms,
             "prompt_tokens": score_call.prompt_tokens,

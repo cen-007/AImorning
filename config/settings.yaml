@@ -1,13 +1,13 @@
 timezone: Asia/Shanghai
 
 llm:
-  provider: deepseek
-  base_url: https://api.deepseek.com
-  model: deepseek-flash           # 全局打分、聚类与 Pass 1 写作
-  critic_enabled: false           # 默认关闭 Pass 2 审校，Pass 1 跑稳后按需开启
-  critic_model: deepseek-flash    # 开启审校时可选切换 deepseek-v4-pro
+  provider: openai_compatible
+  base_url: https://opencode.ai/zen/go/v1  # 环境变量 LLM_BASE_URL 可覆盖
+  model: deepseek-v4.1-flash               # 环境变量 LLM_MODEL 可覆盖；全局打分、聚类与 Pass 1 写作
+  critic_enabled: false                    # 默认关闭 Pass 2 审校，Pass 1 跑稳后按需开启
+  critic_model: deepseek-v4.1-flash        # 开启审校时可切换更高阶模型
   max_candidates: 70
-  max_tokens_score: 8192          # 待 Phase 0 Actions 实测后按需调优
+  max_tokens_score: 8192                   # 待探针 B Actions 实测后按需调优
   temperature_score: 0.1
   temperature_write: 0.3
   temperature_critic: 0.1

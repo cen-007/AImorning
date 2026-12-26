@@ -76,7 +76,7 @@ def build_parser() -> argparse.ArgumentParser:
     collect_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
 
     probe_llm_parser = subparsers.add_parser(
-        "probe-llm", help="探针 B：基于候选快照实测 DeepSeek 打分与写作（零副作用，仅写 out/）"
+        "probe-llm", help="探针 B：基于候选快照实测 OpenAI 兼容 LLM 打分与写作（零副作用，仅写 out/）"
     )
     probe_llm_parser.add_argument("--date", default=None, help="目标日期 YYYY-MM-DD")
     probe_llm_parser.add_argument(
@@ -85,9 +85,14 @@ def build_parser() -> argparse.ArgumentParser:
         help="候选 JSON 路径（默认 out/candidates-YYYY-MM-DD.json）",
     )
     probe_llm_parser.add_argument(
+        "--base-url",
+        default=None,
+        help="覆盖 LLM_BASE_URL 与 settings.yaml 中的接口地址",
+    )
+    probe_llm_parser.add_argument(
         "--model",
         default=None,
-        help="覆盖 settings.yaml 中的模型 ID（用于快速验证备选模型名）",
+        help="覆盖 LLM_MODEL 与 settings.yaml 中的模型 ID",
     )
     probe_llm_parser.add_argument(
         "--write-top-n",
@@ -157,6 +162,7 @@ def main(argv: Sequence[str] | None = None) -> int:
             out_dir=Path(args.out),
             candidates_file=Path(args.candidates) if args.candidates else None,
             model_override=args.model,
+            base_url_override=args.base_url,
             write_top_n=args.write_top_n,
             compare_write=not bool(args.no_compare_write),
         )

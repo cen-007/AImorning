@@ -7,8 +7,12 @@ on:
         description: '用于采样的信源批次（默认 1，即已启用的首批 8 源）'
         type: string
         default: '1'
+      base_url:
+        description: '覆盖 OpenAI 兼容接口地址（留空依次读 LLM_BASE_URL / settings.yaml）'
+        type: string
+        default: ''
       model:
-        description: '覆盖模型 ID（留空使用 config/settings.yaml 默认值 deepseek-flash）'
+        description: '覆盖模型 ID（留空依次读 LLM_MODEL / settings.yaml 默认 deepseek-v4.1-flash）'
         type: string
         default: ''
       write_top_n:
@@ -47,12 +51,18 @@ jobs:
           fi
           python -m aimorning collect $ARGS
 
-      - name: Run DeepSeek Probe B (Score + Write comparison)
+      - name: Run OpenAI-compatible Probe B (Score + Write comparison)
         env:
+          LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
+          LLM_BASE_URL: ${{ vars.LLM_BASE_URL || secrets.LLM_BASE_URL }}
+          LLM_MODEL: ${{ vars.LLM_MODEL || secrets.LLM_MODEL }}
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           ARGS="--out out --write-top-n ${{ inputs.write_top_n || '10' }}"
+          if [ -n "${{ inputs.base_url }}" ]; then
+            ARGS="$ARGS --base-url ${{ inputs.base_url }}"
+          fi
           if [ -n "${{ inputs.model }}" ]; then
             ARGS="$ARGS --model ${{ inputs.model }}"
           fi

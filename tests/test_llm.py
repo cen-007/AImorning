@@ -21,9 +21,13 @@ if str(SRC) not in sys.path:
 
 from aimorning.llm import (
     LLMCallResult,
+    OpenAICompatibleLLMClient,
     extract_json_object,
     parse_score_response,
     parse_write_response,
+    resolve_llm_api_key,
+    resolve_llm_base_url,
+    resolve_llm_model,
     run_llm_probe,
 )
 from aimorning.models import Candidate
@@ -101,6 +105,110 @@ def _sample_candidates() -> list[Candidate]:
 
 
 class TestLLMProbe(unittest.TestCase):
+    def test_resolve_api_key_base_url_and_model_precedence(self) -> None:
+        # 1. API Key: LLM_API_KEY > DEEPSEEK_API_KEY > None
+        self.assertEqual(
+            resolve_llm_api_key({"LLM_API_KEY": "k-generic", "DEEPSEEK_API_KEY": "k-ds"}),
+            "k-generic",
+        )
+        self.assertEqual(
+            resolve_llm_api_key({"LLM_API_KEY": "  ", "DEEPSEEK_API_KEY": "k-ds"}),
+            "k-ds",
+        )
+        self.assertIsNone(resolve_llm_api_key({}))
+
+        # 2. base_url: CLI override > LLM_BASE_URL > settings.yaml > default
+        cfg = {"base_url": "https://opencode.ai/zen/go/v1", "model": "deepseek-v4.1-flash"}
+        self.assertEqual(
+            resolve_llm_base_url(
+                cfg,
+                override="https://override.test/v1",
+                env={"LLM_BASE_URL": "https://env.test/v1"},
+            ),
+            "https://override.test/v1",
+        )
+        self.assertEqual(
+            resolve_llm_base_url(cfg, env={"LLM_BASE_URL": "https://env.test/v1"}),
+            "https://env.test/v1",
+        )
+        self.assertEqual(resolve_llm_base_url(cfg, env={}), "https://opencode.ai/zen/go/v1")
+
+        # 3. model: CLI override > LLM_MODEL > settings.yaml > default
+        self.assertEqual(
+            resolve_llm_model(cfg, override="m-cli", env={"LLM_MODEL": "m-env"}),
+            "m-cli",
+        )
+        self.assertEqual(resolve_llm_model(cfg, env={"LLM_MODEL": "m-env"}), "m-env")
+        self.assertEqual(resolve_llm_model(cfg, env={}), "deepseek-v4.1-flash")
+
+    def test_openai_client_response_format_fallback_and_sticky_disable(self) -> None:
+        from types import SimpleNamespace
+
+        class _BadRequestError(Exception):
+            def __init__(self, msg: str, status_code: int = 400) -> None:
+                super().__init__(msg)
+                self.status_code = status_code
+
+        recorded_kwargs: list[dict[str, Any]] = []
+
+        def _fake_create(**kwargs: Any) -> Any:
+            recorded_kwargs.append(kwargs)
+            if "response_format" in kwargs:
+                raise _BadRequestError("Invalid parameter: response_format json_object is not supported", 400)
+            return SimpleNamespace(
+                model=kwargs["model"],
+                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'), finish_reason="stop")],
+                usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
+            )
+
+        fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create)))
+        client = OpenAICompatibleLLMClient(
+            api_key="test-key",
+            base_url="https://opencode.ai/zen/go/v1",
+            sdk_client=fake_sdk,
+        )
+
+        # 第一次调用先带 response_format 失败后自动去掉重试成功
+        r1 = client.complete_json(
+            model="deepseek-v4.1-flash",
+            system_prompt="sys",
+            user_prompt="user",
+            temperature=0.1,
+            max_tokens=128,
+        )
+        self.assertFalse(r1.used_response_format)
+        self.assertEqual(r1.content, '{"ok": true}')
+        self.assertEqual(len(recorded_kwargs), 2)
+        self.assertIn("response_format", recorded_kwargs[0])
+        self.assertNotIn("response_format", recorded_kwargs[1])
+
+        # 第二次调用应记住网关不支持，直接省略 response_format（不再浪费一次 400 请求）
+        r2 = client.complete_json(
+            model="deepseek-v4.1-flash",
+            system_prompt="sys",
+            user_prompt="user2",
+            temperature=0.1,
+            max_tokens=128,
+        )
+        self.assertFalse(r2.used_response_format)
+        self.assertEqual(len(recorded_kwargs), 3)
+        self.assertNotIn("response_format", recorded_kwargs[2])
+
+        # 非 response_format 引起的 401 鉴权错误不得吞掉，必须直接抛出
+        def _auth_fail(**_kwargs: Any) -> Any:
+            raise _BadRequestError("Unauthorized: invalid api key", 401)
+
+        auth_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_auth_fail)))
+        auth_client = OpenAICompatibleLLMClient(api_key="bad", sdk_client=auth_sdk)
+        with self.assertRaises(_BadRequestError):
+            auth_client.complete_json(
+                model="deepseek-v4.1-flash",
+                system_prompt="sys",
+                user_prompt="user",
+                temperature=0.1,
+                max_tokens=128,
+            )
+
     def test_extract_json_fenced_and_truncated_bad_sample(self) -> None:
         fenced = '```json\n{"items": [{"id": "a#1"}]}\n```'
         self.assertEqual(extract_json_object(fenced), {"items": [{"id": "a#1"}]})
