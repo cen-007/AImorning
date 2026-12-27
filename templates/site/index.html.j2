@@ -1,21 +1,37 @@
 {% extends "base.html.j2" %}
+{% set active_nav = "index" %}
 
 {% block title %}AImorning · 历史存档{% endblock %}
 
 {% block content %}
-<h1>AImorning</h1>
-<p class="meta">每天早上的中文 AI、科技创新与 GitHub 精选早报（按近 90 天归档展示）。</p>
+<header class="archive-hero">
+  <h1 class="archive-title">每日 AI 与科技晨报</h1>
+  <p class="archive-lead">每天清晨精选 AI、科技创新与 GitHub 开源动态，10–15 分钟完成高质量信息校准。以下展示近 90 天完整归档。</p>
+</header>
 
 {% if issues %}
-<ul style="list-style:none;margin:0;padding:0;">
-  {% for issue in issues %}
-  <li style="padding:10px 0;border-bottom:1px solid var(--border);display:flex;justify-content:space-between;gap:12px;">
-    <a href="posts/{{ issue.date }}.html" style="text-decoration:none;font-weight:500;">AImorning · {{ issue.date }}</a>
-    <span class="meta" style="margin:0;">{{ issue.meta }}</span>
-  </li>
-  {% endfor %}
-</ul>
+<section class="archive-list-wrap" aria-label="历史期数列表">
+  <div class="archive-list-header">
+    <span>刊期</span>
+    <span>收录概览</span>
+  </div>
+  <ul class="archive-list">
+    {% for issue in issues %}
+    <li class="archive-row{% if loop.first %} archive-row--latest{% endif %}">
+      <a class="archive-link" href="posts/{{ issue.date }}.html">
+        <span class="archive-date-wrap">
+          <span class="archive-date">{{ issue.date }}</span>
+          {% if loop.first %}
+          <span class="latest-pill">最新</span>
+          {% endif %}
+        </span>
+        <span class="archive-meta">{{ issue.meta }}</span>
+      </a>
+    </li>
+    {% endfor %}
+  </ul>
+</section>
 {% else %}
-<p class="meta">暂无已归档期数。</p>
+<p class="empty-state">暂无已归档期数，首期早报生成后将自动在此展示。</p>
 {% endif %}
 {% endblock %}

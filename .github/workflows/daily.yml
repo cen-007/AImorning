@@ -191,7 +191,9 @@ jobs:
         run: pip install -e "."
 
       - name: Deliver email (or fallback PushPlus) and ping heartbeat
+        id: deliver_step
         env:
+          EMAIL_PROVIDER: ${{ vars.EMAIL_PROVIDER || secrets.EMAIL_PROVIDER }}
           QQ_SMTP_USER: ${{ secrets.QQ_SMTP_USER }}
           QQ_SMTP_AUTH_CODE: ${{ secrets.QQ_SMTP_AUTH_CODE }}
           QQ_SMTP_HOST: ${{ secrets.QQ_SMTP_HOST }}
@@ -208,6 +210,7 @@ jobs:
           python -m aimorning run --stage deliver --date "${{ needs.generate_and_archive.outputs.target_date }}" $EXTRA_ARGS
 
       - name: Commit delivery events and updated sent state
+        if: always() && steps.deliver_step.outcome != 'skipped'
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"

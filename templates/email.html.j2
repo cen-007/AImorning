@@ -3,71 +3,148 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="color-scheme" content="light">
   <title>AImorning · {{ report.date }}</title>
 </head>
-<body style="margin:0;padding:16px;background-color:#f6f7f9;color:#1f2328;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI','PingFang SC','Microsoft YaHei',sans-serif;line-height:1.65;">
-  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:640px;margin:0 auto;background-color:#ffffff;border:1px solid #e5e7eb;border-radius:8px;">
+<body style="margin:0;padding:0;background-color:#f3f5f8;color:#1e293b;font-family:-apple-system,BlinkMacSystemFont,'PingFang SC','Hiragino Sans GB','Microsoft YaHei','Segoe UI',Helvetica,Arial,sans-serif;line-height:1.7;-webkit-font-smoothing:antialiased;">
+  <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f3f5f8;padding:18px 10px 28px 10px;">
     <tr>
-      <td style="padding:24px 20px;">
-        <h1 style="margin:0 0 8px 0;font-size:22px;line-height:1.3;color:#111827;">AImorning · {{ report.date }}</h1>
-        <div style="font-size:13px;color:#6b7280;margin-bottom:18px;">
-          共 {{ report.total_items }} 条 · 一手/分析占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}%
-          {% if report.page_url %}
-          · <a href="{{ report.page_url }}" style="color:#2563eb;text-decoration:none;">网页版存档</a>
-          {% endif %}
-        </div>
+      <td align="center">
+        <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="max-width:640px;background-color:#ffffff;border:1px solid #e2e8f0;border-radius:10px;overflow:hidden;">
+          <!-- 顶部品牌强调线 -->
+          <tr>
+            <td style="height:4px;background-color:#0b5cad;font-size:0;line-height:0;">&nbsp;</td>
+          </tr>
 
-        {% if report.brief %}
-        <div style="background-color:#f8fafc;border-left:3px solid #2563eb;padding:12px 14px;margin-bottom:22px;">
-          <div style="font-weight:600;font-size:14px;margin-bottom:6px;color:#111827;">今日速览</div>
-          <ul style="margin:0;padding-left:18px;font-size:14px;color:#374151;">
-            {% for line in report.brief %}
-            <li style="margin-bottom:4px;">{{ line }}</li>
-            {% endfor %}
-          </ul>
-        </div>
-        {% endif %}
-
-        {% for section_title, items in [('AI', report.ai_items), ('科技创新', report.tech_items), ('GitHub', report.github_items)] %}
-          {% if items %}
-          <h2 style="margin:24px 0 12px 0;padding-bottom:6px;border-bottom:1px solid #e5e7eb;font-size:18px;color:#111827;">{{ section_title }}</h2>
-            {% for item in items %}
-            <div style="margin-bottom:18px;padding-bottom:16px;border-bottom:1px dashed #eceef2;">
-              <h3 style="margin:0 0 6px 0;font-size:15px;line-height:1.45;color:#111827;">{{ item.display_title }}</h3>
-              <div style="font-size:12px;color:#6b7280;margin-bottom:8px;">
-                <span style="display:inline-block;background-color:#eef2ff;color:#3730a3;padding:1px 6px;border-radius:4px;font-weight:500;">{{ item.source_type }}</span>
-                {% if item.is_supplement %}
-                <span style="display:inline-block;background-color:#fef3c7;color:#92400e;padding:1px 6px;border-radius:4px;">补位</span>
+          <!-- 刊头 -->
+          <tr>
+            <td style="padding:24px 24px 18px 24px;border-bottom:1px solid #e2e8f0;">
+              <div style="font-size:12px;color:#0b5cad;font-weight:600;margin-bottom:6px;">每日 AI 与科技精选早报</div>
+              <h1 style="margin:0 0 10px 0;font-size:24px;line-height:1.3;font-weight:700;color:#0f172a;letter-spacing:-0.01em;">AImorning · {{ report.date }}</h1>
+              <div style="font-size:13px;line-height:1.6;color:#5c6b7f;">
+                <span>共 <strong style="color:#0f172a;">{{ report.total_items }}</strong> 条精选</span>
+                <span style="color:#cbd5e1;padding:0 6px;">|</span>
+                <span>一手与分析占比 <strong style="color:#0f172a;">{{ "%.0f"|format(report.first_hand_ratio * 100) }}%</strong></span>
+                {% if report.page_url %}
+                <span style="color:#cbd5e1;padding:0 6px;">|</span>
+                <a href="{{ report.page_url }}" style="color:#0b5cad;text-decoration:none;font-weight:600;">网页版存档</a>
                 {% endif %}
-                · 来源：{{ item.source_name }} · {{ item.published_at_display }}
               </div>
-              <p style="margin:0 0 8px 0;font-size:14px;color:#1f2937;">{{ item.summary }}</p>
-              <p style="margin:0 0 8px 0;font-size:13px;color:#374151;"><strong>为什么值得看：</strong>{{ item.why }}</p>
-              <div style="font-size:13px;">
-                <a href="{{ item.canonical_url }}" style="color:#2563eb;text-decoration:none;">查看原文 →</a>
+            </td>
+          </tr>
+
+          <!-- 主内容区 -->
+          <tr>
+            <td style="padding:20px 24px 24px 24px;">
+
+              {% if report.brief %}
+              <!-- 今日速览 -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="background-color:#f4f7fb;border:1px solid #dce6f2;border-left:3px solid #0b5cad;border-radius:6px;margin-bottom:24px;">
+                <tr>
+                  <td style="padding:14px 16px;">
+                    <div style="font-size:14px;font-weight:700;color:#0f172a;margin:0 0 8px 0;">今日速览</div>
+                    <ul style="margin:0;padding:0 0 0 18px;font-size:14px;line-height:1.65;color:#283548;">
+                      {% for line in report.brief %}
+                      <li style="margin:0 0 6px 0;">{{ line }}</li>
+                      {% endfor %}
+                    </ul>
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+
+              {% if report.total_items == 0 %}
+              <p style="margin:12px 0;font-size:14px;color:#5c6b7f;">本期暂无符合标准的精选条目。</p>
+              {% endif %}
+
+              <!-- 三大核心板块 -->
+              {% for section_title, items in [('AI', report.ai_items), ('科技创新', report.tech_items), ('GitHub', report.github_items)] %}
+                {% if items %}
+                <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:26px 0 14px 0;border-bottom:2px solid #0f172a;">
+                  <tr>
+                    <td style="padding:0 0 7px 0;font-size:17px;font-weight:700;color:#0f172a;">{{ section_title }}</td>
+                    <td align="right" style="padding:0 0 7px 0;font-size:12px;color:#5c6b7f;">{{ items | length }} 条</td>
+                  </tr>
+                </table>
+
+                  {% for item in items %}
+                  {% if item.source_type == '一手' %}
+                    {% set badge_style = 'background-color:#e6f0fa;color:#0b4f96;border:1px solid #bdd6f2;' %}
+                  {% elif item.source_type == '分析' %}
+                    {% set badge_style = 'background-color:#e8f5f1;color:#0f634c;border:1px solid #bce2d6;' %}
+                  {% elif item.source_type == '社区' %}
+                    {% set badge_style = 'background-color:#f3effb;color:#5738a3;border:1px solid #ddd3f6;' %}
+                  {% else %}
+                    {% set badge_style = 'background-color:#f1f5f9;color:#475569;border:1px solid #d8dfe8;' %}
+                  {% endif %}
+                  <div style="margin:0 0 18px 0;padding:0 0 18px 0;{% if not loop.last %}border-bottom:1px solid #e9eef4;{% endif %}">
+                    <!-- 来源与时间 -->
+                    <div style="font-size:12px;line-height:1.5;color:#5c6b7f;margin-bottom:6px;">
+                      <span style="display:inline-block;padding:1px 7px;border-radius:4px;font-weight:600;{{ badge_style }}">{{ item.source_type }}</span>
+                      {% if item.is_supplement %}
+                      <span style="display:inline-block;padding:1px 7px;border-radius:4px;font-weight:600;background-color:#fef6e6;color:#9a5b06;border:1px solid #f6dfaf;margin-left:4px;">补位</span>
+                      {% endif %}
+                      <span style="padding-left:6px;color:#334155;font-weight:500;">{{ item.source_name }}</span>
+                      <span style="color:#cbd5e1;padding:0 4px;">/</span>
+                      <span>{{ item.published_at_display }}</span>
+                    </div>
+
+                    <!-- 中英文双层标题 -->
+                    <h3 style="margin:0 0 4px 0;font-size:16px;line-height:1.45;font-weight:700;color:#0f172a;word-break:break-word;">
+                      <a href="{{ item.canonical_url }}" style="color:#0f172a;text-decoration:none;">{{ item.title_zh or item.display_title }}</a>
+                    </h3>
+                    {% if item.title_zh and item.title_original and item.title_original != item.title_zh %}
+                    <div style="margin:0 0 8px 0;font-size:12px;line-height:1.45;color:#64748b;word-break:break-word;">{{ item.title_original }}</div>
+                    {% endif %}
+
+                    <!-- 摘要正文 -->
+                    <p style="margin:6px 0 10px 0;font-size:14px;line-height:1.72;color:#283548;word-break:break-word;">{{ item.summary }}</p>
+
+                    <!-- 为什么值得看 -->
+                    {% if item.why %}
+                    <div style="margin:0 0 10px 0;padding:8px 11px;background-color:#f8fafc;border-left:2px solid #94a3b8;font-size:13px;line-height:1.6;color:#334155;word-break:break-word;">
+                      <strong style="color:#0f172a;">为什么值得看：</strong>{{ item.why }}
+                    </div>
+                    {% endif %}
+
+                    <!-- 原文链接 -->
+                    <div style="font-size:13px;line-height:1.4;">
+                      <a href="{{ item.canonical_url }}" style="color:#0b5cad;text-decoration:none;font-weight:600;">阅读原文</a>
+                    </div>
+                  </div>
+                  {% endfor %}
+                {% endif %}
+              {% endfor %}
+
+              {% if report.trend_text %}
+              <!-- 趋势观察 -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" width="100%" style="margin:24px 0 6px 0;background-color:#f8fafc;border:1px solid #e2e8f0;border-radius:6px;">
+                <tr>
+                  <td style="padding:14px 16px;">
+                    <div style="font-size:15px;font-weight:700;color:#0f172a;margin:0 0 6px 0;">趋势观察</div>
+                    <p style="margin:0;font-size:14px;line-height:1.72;color:#283548;word-break:break-word;">{{ report.trend_text }}</p>
+                  </td>
+                </tr>
+              </table>
+              {% endif %}
+
+              {% if report.health %}
+              <!-- 文末系统健康条 -->
+              <div style="margin-top:26px;padding-top:14px;border-top:1px solid #e2e8f0;font-size:12px;line-height:1.6;color:#64748b;">
+                <div>
+                  系统状态：{{ report.health.status_label }} · 信源 {{ report.health.sources_ok }}/{{ report.health.sources_total }} · 入选 {{ report.total_items }} · 一手占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}% · 审校修正 {{ report.health.critic_fixes }} · 耗时 {{ report.health.elapsed_seconds }}s
+                </div>
+                {% if report.health.warnings %}
+                <div style="margin-top:8px;padding:7px 10px;background-color:#fff8eb;border:1px solid #f3d6a4;border-radius:4px;color:#9a5b06;">
+                  信源提醒：{{ report.health.warnings | join('；') }}
+                </div>
+                {% endif %}
               </div>
-            </div>
-            {% endfor %}
-          {% endif %}
-        {% endfor %}
+              {% endif %}
 
-        {% if report.trend_text %}
-        <h2 style="margin:24px 0 10px 0;padding-bottom:6px;border-bottom:1px solid #e5e7eb;font-size:18px;color:#111827;">趋势观察</h2>
-        <p style="margin:0 0 18px 0;font-size:14px;color:#1f2937;">{{ report.trend_text }}</p>
-        {% endif %}
-
-        {% if report.health %}
-        <div style="margin-top:24px;padding-top:12px;border-top:1px solid #e5e7eb;font-size:12px;color:#6b7280;">
-          <div>
-            系统状态：{{ report.health.status_label }} · 信源 {{ report.health.sources_ok }}/{{ report.health.sources_total }} · 入选 {{ report.total_items }} · 一手占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}% · 审校修正 {{ report.health.critic_fixes }} · 耗时 {{ report.health.elapsed_seconds }}s
-          </div>
-          {% if report.health.warnings %}
-          <div style="margin-top:4px;color:#b45309;">
-            信源提醒：{{ report.health.warnings | join('；') }}
-          </div>
-          {% endif %}
-        </div>
-        {% endif %}
+            </td>
+          </tr>
+        </table>
       </td>
     </tr>
   </table>

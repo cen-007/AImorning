@@ -2,7 +2,7 @@
 
 每天早上的中文 AI 早报：AI 动态、科技创新、GitHub 值得关注的项目。
 
-- 推送：QQ 邮箱为主（预留 Resend 配置切换）；仅主邮件失败时用 PushPlus 补发「1 条速览 + 目录 + Pages 全文链接」
+- 推送：QQ 邮箱为主（预留 Resend 配置切换）；仅主邮件失败时用 PushPlus 补发「1 条免梯子自包含卡片（速览 3 条 + Top 10 标题与 why + Pages 链接）」
 - 调度：GitHub Actions，每天 06:47 CST（`47 22 * * *` UTC）触发，目标 08:00 前送达，接受 ±20 分钟
 - 存档：`archive/YYYY-MM/YYYY-MM-DD.{md,json}` + GitHub Pages（每次全量构建，不提交 `site/`）
 - 自查：文末 1 行健康条 + 失败 PushPlus 微信告警 + Healthchecks.io 死人开关 + 7 日信源体检
@@ -10,11 +10,11 @@
 
 ## 当前状态（2026-12-26）
 
-- **Phase 0 收敛 + M1/M2 `--dry-run` 样刊闭环代码完成**：
+- **Phase 0 收敛 + M1/M2/M3 全链路代码完成（待云端探针 C 实测发信）**：
   - **探针 A（云端实测通过）**：首批 8 源在 GitHub Actions 上 **8/8 全部通过**并已启用，2 个真实 Enrich 坏样本（`JavaScript is disabled` 假成功页、`Tell HN` 站内帖）已落盘回归修复；
   - **探针 B（云端实测通过）**：LLM 层已升级为**通用 OpenAI 兼容接口**（默认对接 OpenCode Go：`https://opencode.ai/zen/go/v1` + `deepseek-v4.1-flash` + 自动注入 `x-opencode-session` + `json_object` 自动回退），同时支持通过环境变量 `LLM_BASE_URL` / `LLM_MODEL` / `LLM_API_KEY`（兼容回退 `DEEPSEEK_API_KEY`）一键回切 DeepSeek 官方直连；实测 Pass 0 35/35 召回，Pass 1 `single` 写作 29.2s 10/10 召回零越界，双 `max_tokens` 已放宽至 `16384`；
-  - **M2 端到端闭环**：`filter → rank → enrich → summarize(single) → render` 已打通 `run --dry-run` 与 Live `generate → render`（含同日 `--force` 防误杀与已送达幂等守卫），全部离线测试、AST 单向写入守卫与 Python 3.10/3.12 编译全绿；
-- **下一步（S1 → S2 → S3 → S4）**：推上远端跑通 S1 云端首份真实 `daily.yml (dry_run=true)` 样刊审阅 → S2 实现 `deliver.py` 并做探针 C 发信证伪 → S3 探测启用 `batch=2` 补齐三板块配额 → S4 开启每日定时上线。
+  - **M2/M3 端到端闭环**：`collect → filter → rank → enrich → summarize(single) → render → deliver` 全链路打通；`deliver.py` 实现 `qq_smtp` / `resend` 双通道切换、PushPlus 免梯子自包含单条补发卡片、Healthchecks.io 心跳与 `DeliveryAttempted` 事件投影（退出码 `0/2` 契约 + 同日幂等）；
+- **下一步（S2 实测 → S3 → S4）**：通过 `daily.yml` 实测发信与 GitHub Pages 部署（探针 C）→ S3 探测启用 `batch=2` 补齐三板块配额 → S4 开启每日定时上线。
 
 ## 文档
 
@@ -46,7 +46,8 @@ AImorning/
     collect.py  filter.py         # 并发采集、反爬假成功拦截、24h/48h 分池与并查集预聚类
     llm.py  rank.py               # 通用 OpenAI 兼容客户端（OpenCode Go / DeepSeek 可切）+ Pass 0 选品
     enrich.py  summarize.py       # 并发正文/README 补全（僵尸仓替换）+ single 模式写作与局部重写
-    render.py  pipeline.py        # Markdown/邮件 HTML/独立静态站渲染 + 端到端编排（deliver 待 S2）
+    render.py  deliver.py         # Markdown/邮件 HTML/独立静态站渲染 + QQ SMTP/Resend/PushPlus/心跳投递
+    pipeline.py                   # 端到端分阶段编排（generate / render / deliver / full）与单向 ES 落盘
     envfile.py  logging_setup.py  # 零依赖 .env 解析 + 敏感凭据自动脱敏
     normalize.py  state.py        # URL/标题归一 / 派生状态只读查询与原子写盘 / 7 日体检
     prompts/                      # score.md / write.md / critic.md（与 models.py 1:1 对齐）
@@ -65,6 +66,7 @@ AImorning/
     test_collect.py               # M1 采集适配器与探针 A 坏样本回归
     test_llm.py                   # 通用 OpenAI 兼容客户端、会话头与探针 B 单测
     test_m2_pipeline.py           # M2 端到端 dry-run / Live generate+render / 幂等守卫单测
+    test_deliver.py               # M3 投递通道、PushPlus 自包含卡片、退出码 0/2 与事件投影单测
 ```
 
 ### LLM 端点切换说明（OpenCode Go ↔ DeepSeek 官方直连）

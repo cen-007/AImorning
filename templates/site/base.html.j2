@@ -5,20 +5,29 @@
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>{% block title %}AImorning{% endblock %}</title>
   <link rel="stylesheet" href="{{ asset_prefix | default('') }}style.css">
-  <link rel="alternate" type="application/atom+xml" title="AImorning Feed" href="{{ asset_prefix | default('') }}feed.xml">
+  <link rel="alternate" type="application/atom+xml" title="AImorning Atom Feed" href="{{ asset_prefix | default('') }}feed.xml">
 </head>
 <body>
-  <div class="shell">
-    <header class="site-header">
-      <a class="brand" href="{{ asset_prefix | default('') }}index.html">AImorning</a>
-      <nav class="site-nav">
-        <a href="{{ asset_prefix | default('') }}index.html">全部期数</a>
-        <a href="{{ asset_prefix | default('') }}feed.xml">RSS</a>
+  <div class="page-frame">
+    <header class="masthead">
+      <div class="masthead-brand">
+        <a class="brand-wordmark" href="{{ asset_prefix | default('') }}index.html">AImorning</a>
+        <span class="brand-tagline">AI 与科技晨报</span>
+      </div>
+      <nav class="masthead-nav" aria-label="主导航">
+        <a href="{{ asset_prefix | default('') }}index.html"{% if active_nav == 'index' %} aria-current="page"{% endif %}>全部归档</a>
+        <a href="{{ asset_prefix | default('') }}feed.xml">Atom 订阅</a>
       </nav>
     </header>
-    <main class="card">
+
+    <main class="editorial-sheet">
       {% block content %}{% endblock %}
     </main>
+
+    <footer class="site-colophon">
+      <span>AImorning · 每日精选一手 AI、科技创新与 GitHub 动态</span>
+      <a href="{{ asset_prefix | default('') }}feed.xml">订阅 Atom</a>
+    </footer>
   </div>
 </body>
 </html>

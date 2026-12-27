@@ -609,9 +609,9 @@ class TestM2Pipeline(unittest.TestCase):
             self.assertTrue(any(isinstance(r.event, ItemPublished) for r in recs))
 
             # 2. Live generate -> render 端到端验证：归档 + 事件 + state 投影 + 静态站
-            live_cfg = PipelineConfig(
+            live_gen_cfg = PipelineConfig(
                 date="2026-12-26",
-                stage="full",
+                stage="generate",
                 dry_run=False,
                 config_dir=cfg_dir,
                 events_dir=root / "events",
@@ -620,8 +620,8 @@ class TestM2Pipeline(unittest.TestCase):
                 site_dir=root / "site",
                 out_dir=root / "out",
             )
-            live_code = run_daily_pipeline(
-                live_cfg,
+            live_gen_code = run_daily_pipeline(
+                live_gen_cfg,
                 llm_client=_make_fake_llm(),
                 http_transport=httpx.MockTransport(http_handler),
                 extractor_fn=lambda _h: "Verified full web article content. " * 10,
@@ -629,7 +629,19 @@ class TestM2Pipeline(unittest.TestCase):
                 sleep_fn=lambda _s: None,
                 templates_dir=ROOT / "templates",
             )
-            self.assertEqual(live_code, 0)
+            self.assertEqual(live_gen_code, 0)
+            live_render_cfg = PipelineConfig(
+                date="2026-12-26",
+                stage="render",
+                dry_run=False,
+                config_dir=cfg_dir,
+                events_dir=root / "events",
+                state_dir=root / "state",
+                archive_dir=root / "archive",
+                site_dir=root / "site",
+                out_dir=root / "out",
+            )
+            self.assertEqual(run_daily_pipeline(live_render_cfg, templates_dir=ROOT / "templates"), 0)
             md_arch, json_arch = archive_paths_for_date(root / "archive", "2026-12-26")
             self.assertTrue(md_arch.is_file())
             self.assertTrue(json_arch.is_file())
@@ -709,9 +721,17 @@ class TestM2Pipeline(unittest.TestCase):
             self.assertEqual(http_hits, [])
             self.assertEqual(skip_llm.calls, [])
 
-    def test_deliver_stage_unimplemented_fails_in_live_but_skips_in_dry_run(self) -> None:
-        live_deliver = PipelineConfig(date="2026-12-26", stage="deliver", dry_run=False)
-        self.assertNotEqual(run_daily_pipeline(live_deliver), 0)
+    def test_deliver_stage_missing_snapshot_fails_in_live_but_skips_in_dry_run(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            live_deliver = PipelineConfig(
+                date="2026-12-26",
+                stage="deliver",
+                dry_run=False,
+                archive_dir=root / "archive",
+                state_dir=root / "state",
+            )
+            self.assertNotEqual(run_daily_pipeline(live_deliver), 0)
 
         dry_deliver = PipelineConfig(date="2026-12-26", stage="deliver", dry_run=True)
         self.assertEqual(run_daily_pipeline(dry_deliver), 0)

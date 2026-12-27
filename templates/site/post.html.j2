@@ -1,56 +1,122 @@
 {% extends "base.html.j2" %}
 {% set asset_prefix = "../" %}
+{% set active_nav = "post" %}
 
 {% block title %}AImorning · {{ report.date }}{% endblock %}
 
 {% block content %}
-<h1>AImorning · {{ report.date }}</h1>
-<div class="meta">
-  共 {{ report.total_items }} 条 · 一手/分析占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}%
-</div>
+<header class="issue-header">
+  <div class="issue-kicker">
+    <a class="back-link" href="../index.html">返回归档目录</a>
+    <span class="issue-edition">每日精选</span>
+  </div>
+
+  <h1 class="issue-title">AImorning · {{ report.date }}</h1>
+
+  <div class="issue-stats">
+    <span class="stat-chip">精选 <strong>{{ report.total_items }}</strong> 条</span>
+    <span class="stat-chip">一手与分析 <strong>{{ "%.0f"|format(report.first_hand_ratio * 100) }}%</strong></span>
+  </div>
+
+  {% if report.ai_items or report.tech_items or report.github_items or report.trend_text %}
+  <nav class="section-jump" aria-label="本期板块导航">
+    {% if report.ai_items %}<a href="#sec-ai">AI <span>{{ report.ai_items | length }}</span></a>{% endif %}
+    {% if report.tech_items %}<a href="#sec-tech">科技创新 <span>{{ report.tech_items | length }}</span></a>{% endif %}
+    {% if report.github_items %}<a href="#sec-github">GitHub <span>{{ report.github_items | length }}</span></a>{% endif %}
+    {% if report.trend_text %}<a href="#sec-trend">趋势观察</a>{% endif %}
+  </nav>
+  {% endif %}
+</header>
 
 {% if report.brief %}
-<section class="brief">
-  <strong>今日速览</strong>
-  <ul>
+<section class="brief-panel" aria-labelledby="brief-heading">
+  <h2 id="brief-heading" class="brief-heading">今日速览</h2>
+  <ol class="brief-list">
     {% for line in report.brief %}
     <li>{{ line }}</li>
     {% endfor %}
-  </ul>
+  </ol>
 </section>
 {% endif %}
 
-{% for section_title, items in [('AI', report.ai_items), ('科技创新', report.tech_items), ('GitHub', report.github_items)] %}
+{% if report.total_items == 0 %}
+<p class="empty-state">本期暂无符合标准的精选条目。</p>
+{% endif %}
+
+{% for sec_id, section_title, items in [('sec-ai', 'AI', report.ai_items), ('sec-tech', '科技创新', report.tech_items), ('sec-github', 'GitHub', report.github_items)] %}
   {% if items %}
-  <h2>{{ section_title }}</h2>
-    {% for item in items %}
-    <article class="item">
-      <h3>{{ item.display_title }}</h3>
-      <div class="meta">
-        <span class="badge">{{ item.source_type }}</span>
-        {% if item.is_supplement %}<span class="badge">补位</span>{% endif %}
-        来源：{{ item.source_name }} · {{ item.published_at_display }}
-      </div>
-      <p>{{ item.summary }}</p>
-      <p><strong>为什么值得看：</strong>{{ item.why }}</p>
-      <div><a href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">查看原文 →</a></div>
-    </article>
-    {% endfor %}
+  <section id="{{ sec_id }}" class="digest-section" aria-labelledby="{{ sec_id }}-heading">
+    <div class="section-header">
+      <h2 id="{{ sec_id }}-heading" class="section-title">{{ section_title }}</h2>
+      <span class="section-count">{{ items | length }} 篇</span>
+    </div>
+
+    <div class="item-list">
+      {% for item in items %}
+      {% if item.source_type == '一手' %}
+        {% set badge_mod = 'badge--primary' %}
+      {% elif item.source_type == '分析' %}
+        {% set badge_mod = 'badge--analysis' %}
+      {% elif item.source_type == '社区' %}
+        {% set badge_mod = 'badge--community' %}
+      {% else %}
+        {% set badge_mod = 'badge--zh' %}
+      {% endif %}
+      <article class="digest-item" id="item-{{ item.id | replace('#', '-') }}">
+        <div class="item-meta">
+          <span class="badge {{ badge_mod }}">{{ item.source_type }}</span>
+          {% if item.is_supplement %}
+          <span class="badge badge--supplement">补位</span>
+          {% endif %}
+          <span class="item-source">{{ item.source_name }}</span>
+          <time class="item-time">{{ item.published_at_display }}</time>
+        </div>
+
+        <h3 class="item-title">
+          <a href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">{{ item.title_zh or item.display_title }}</a>
+        </h3>
+        {% if item.title_zh and item.title_original and item.title_original != item.title_zh %}
+        <p class="item-title-original">{{ item.title_original }}</p>
+        {% endif %}
+
+        <p class="item-summary">{{ item.summary }}</p>
+
+        {% if item.why %}
+        <div class="item-why">
+          <span class="why-label">为什么值得看</span>
+          <span class="why-text">{{ item.why }}</span>
+        </div>
+        {% endif %}
+
+        <div class="item-actions">
+          <a class="source-link" href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">阅读原文</a>
+        </div>
+      </article>
+      {% endfor %}
+    </div>
+  </section>
   {% endif %}
 {% endfor %}
 
 {% if report.trend_text %}
-<h2>趋势观察</h2>
-<p>{{ report.trend_text }}</p>
+<section id="sec-trend" class="trend-panel" aria-labelledby="trend-heading">
+  <h2 id="trend-heading" class="trend-title">趋势观察</h2>
+  <p class="trend-body">{{ report.trend_text }}</p>
+</section>
 {% endif %}
 
 {% if report.health %}
-<footer class="health-bar">
-  <div>
-    系统状态：{{ report.health.status_label }} · 信源 {{ report.health.sources_ok }}/{{ report.health.sources_total }} · 入选 {{ report.total_items }} · 一手占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}% · 审校修正 {{ report.health.critic_fixes }} · 耗时 {{ report.health.elapsed_seconds }}s
+<footer class="health-bar" aria-label="系统自检摘要">
+  <div class="health-row">
+    <span class="health-status{% if report.health.status_label != '正常' %} health-status--degraded{% endif %}">系统状态：{{ report.health.status_label }}</span>
+    <span class="health-metrics">
+      信源 {{ report.health.sources_ok }}/{{ report.health.sources_total }} · 入选 {{ report.total_items }} · 一手占比 {{ "%.0f"|format(report.first_hand_ratio * 100) }}% · 审校修正 {{ report.health.critic_fixes }} · 耗时 {{ report.health.elapsed_seconds }}s
+    </span>
   </div>
   {% if report.health.warnings %}
-  <div class="health-warn">信源提醒：{{ report.health.warnings | join('；') }}</div>
+  <div class="health-warn" role="status">
+    <strong>信源提醒：</strong>{{ report.health.warnings | join('；') }}
+  </div>
   {% endif %}
 </footer>
 {% endif %}

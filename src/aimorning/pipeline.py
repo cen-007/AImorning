@@ -15,13 +15,17 @@
   stage=render:
     7. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 强契约快照全量渲染 templates/site/
   stage=deliver:
-    8. Deliver    — M3 接入邮件主发（QQ SMTP / Resend）+ PushPlus 单条补发与 DeliveryAttempted 事件
+    8. Deliver    — 读取 archive/YYYY-MM/YYYY-MM-DD.json 快照，检查 state/sent.json 幂等，
+                    发主邮件（QQ SMTP / Resend），失败时 PushPlus 发 1 条自包含卡片，
+                    追加 DeliveryAttempted 事件并重建 state/sent.json，成功 Ping Healthchecks
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import os
+import smtplib
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -32,6 +36,7 @@ from typing import Any, Literal
 
 from aimorning.event_store import append_event, rebuild_and_write_projections
 from aimorning.models import (
+    DigestReport,
     HealthSummary,
     IssueGenerated,
     ItemPublished,
@@ -51,6 +56,7 @@ Stage = Literal["full", "generate", "render", "deliver"]
 
 EXIT_OK = 0
 EXIT_ERROR = 1
+EXIT_DELIVERY_FAILED = 2
 EXIT_GENERATION_FAILED = 3
 
 
@@ -471,11 +477,74 @@ def _run_render_stage(cfg: PipelineConfig, *, templates_dir: Path | None = None)
     return EXIT_OK
 
 
+def _run_deliver_stage(
+    cfg: PipelineConfig,
+    *,
+    env: dict[str, str] | None = None,
+    smtp_factory: Callable[..., Any] = smtplib.SMTP_SSL,
+    http_transport: Any = None,
+    sleep_fn: Callable[[float], None] = time.sleep,
+    templates_dir: Path | None = None,
+) -> int:
+    if cfg.dry_run:
+        logger.info("Dry-run 模式跳过 deliver 阶段 (date=%s)", cfg.date)
+        return EXIT_OK
+
+    from aimorning.collect import load_yaml_mapping
+    from aimorning.deliver import deliver_report
+
+    # 只读幂等检查：当日已送达（sent / supplemented）且未传 --force 时跳过发信
+    if not cfg.force:
+        sent_state = read_json_or_default(cfg.state_dir / "sent.json", {"days": {}})
+        if is_already_delivered(sent_state, cfg.date):
+            logger.info("当日 %s 已完成投递（幂等跳过 deliver；如需补发请传 --force）", cfg.date)
+            return EXIT_OK
+
+    _, json_arch_path = archive_paths_for_date(cfg.archive_dir, cfg.date)
+    if not json_arch_path.is_file():
+        logger.error("缺少当日成稿快照 %s，无法执行 deliver 阶段", json_arch_path)
+        return EXIT_ERROR
+
+    report = DigestReport.from_dict(json.loads(json_arch_path.read_text(encoding="utf-8")))
+    settings = load_yaml_mapping(cfg.config_dir / "settings.yaml")
+    retention_cfg = settings.get("retention", {})
+
+    outcome = deliver_report(
+        report,
+        settings=settings,
+        env=env,
+        templates_dir=templates_dir,
+        smtp_factory=smtp_factory,
+        http_transport=http_transport,
+        sleep_fn=sleep_fn,
+    )
+
+    run_id = f"deliver-{cfg.date}"
+    for ev in outcome.events:
+        append_event(
+            cfg.events_dir,
+            run_id=run_id,
+            target_date=cfg.date,
+            event=ev,
+        )
+    rebuild_and_write_projections(
+        cfg.events_dir,
+        cfg.state_dir,
+        today=cfg.date,
+        scan_days=int(retention_cfg.get("scan_days", 90)),
+        seen_days=int(retention_cfg.get("seen_days", 7)),
+        health_days=int(retention_cfg.get("health_days", 7)),
+    )
+    return outcome.exit_code
+
+
 def run_daily_pipeline(
     cfg: PipelineConfig,
     *,
     llm_client: Any = None,
     http_transport: Any = None,
+    smtp_factory: Callable[..., Any] = smtplib.SMTP_SSL,
+    env: dict[str, str] | None = None,
     extractor_fn: Callable[[str], str | None] | None = None,
     now: datetime | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
@@ -505,14 +574,14 @@ def run_daily_pipeline(
         return _run_render_stage(cfg, templates_dir=templates_dir)
 
     if cfg.stage == "deliver":
-        if cfg.dry_run:
-            logger.info("Dry-run 模式跳过 deliver 阶段 (date=%s)", cfg.date)
-            return EXIT_OK
-        logger.error(
-            "M3 投递模块尚未实现：禁止在非 dry-run 模式下静默通过 deliver 阶段 (date=%s)",
-            cfg.date,
+        return _run_deliver_stage(
+            cfg,
+            env=env,
+            smtp_factory=smtp_factory,
+            http_transport=http_transport,
+            sleep_fn=sleep_fn,
+            templates_dir=templates_dir,
         )
-        return EXIT_ERROR
 
     # stage == "full"
     gen_code = _run_generate_stage(
@@ -526,4 +595,14 @@ def run_daily_pipeline(
     )
     if gen_code != EXIT_OK or cfg.dry_run:
         return gen_code
-    return _run_render_stage(cfg, templates_dir=templates_dir)
+    render_code = _run_render_stage(cfg, templates_dir=templates_dir)
+    if render_code != EXIT_OK:
+        return render_code
+    return _run_deliver_stage(
+        cfg,
+        env=env,
+        smtp_factory=smtp_factory,
+        http_transport=http_transport,
+        sleep_fn=sleep_fn,
+        templates_dir=templates_dir,
+    )
