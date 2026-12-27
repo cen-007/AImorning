@@ -1,0 +1,94 @@
+{
+  "version": 1,
+  "corrupted_event_lines": 0,
+  "sources": {
+    "ars_technica": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 1,
+        "latency_ms": 122,
+        "newest_item_at": "2026-12-25T19:00:28+08:00",
+        "error": null
+      }
+    ],
+    "deepmind_blog": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 0,
+        "latency_ms": 625,
+        "newest_item_at": "2026-12-22T22:02:46+08:00",
+        "error": null
+      }
+    ],
+    "github_trending": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 10,
+        "latency_ms": 527,
+        "newest_item_at": "2026-12-27T13:30:43+08:00",
+        "error": null
+      }
+    ],
+    "hacker_news": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 10,
+        "latency_ms": 675,
+        "newest_item_at": "2026-12-27T08:26:40+08:00",
+        "error": null
+      }
+    ],
+    "hf_daily_papers": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 0,
+        "latency_ms": 106,
+        "newest_item_at": null,
+        "error": null
+      }
+    ],
+    "huggingface_blog": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 0,
+        "latency_ms": 92,
+        "newest_item_at": "2026-12-22T02:12:39+08:00",
+        "error": null
+      }
+    ],
+    "mit_tech_review": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 1,
+        "latency_ms": 498,
+        "newest_item_at": "2026-12-25T18:00:00+08:00",
+        "error": null
+      }
+    ],
+    "openai_news": [
+      {
+        "date": "2026-12-27",
+        "ok": true,
+        "stale": false,
+        "candidates": 0,
+        "latency_ms": 672,
+        "newest_item_at": "2026-12-23T08:00:00+08:00",
+        "error": null
+      }
+    ]
+  }
+}
