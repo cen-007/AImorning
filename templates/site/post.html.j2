@@ -14,8 +14,9 @@
   <h1 class="issue-title">AImorning · {{ report.date }}</h1>
 
   <div class="issue-stats">
-    <span class="stat-chip">精选 <strong>{{ report.total_items }}</strong> 条</span>
-    <span class="stat-chip">一手与分析 <strong>{{ "%.0f"|format(report.first_hand_ratio * 100) }}%</strong></span>
+    <span>本期收录 <strong>{{ report.total_items }}</strong> 篇</span>
+    <span class="sep" aria-hidden="true">/</span>
+    <span>一手与分析 <strong>{{ "%.0f"|format(report.first_hand_ratio * 100) }}%</strong></span>
   </div>
 
   {% if report.ai_items or report.tech_items or report.github_items or report.trend_text %}
@@ -53,44 +54,34 @@
 
     <div class="item-list">
       {% for item in items %}
-      {% if item.source_type == '一手' %}
-        {% set badge_mod = 'badge--primary' %}
-      {% elif item.source_type == '分析' %}
-        {% set badge_mod = 'badge--analysis' %}
-      {% elif item.source_type == '社区' %}
-        {% set badge_mod = 'badge--community' %}
-      {% else %}
-        {% set badge_mod = 'badge--zh' %}
-      {% endif %}
-      <article class="digest-item" id="item-{{ item.id | replace('#', '-') }}">
-        <div class="item-meta">
-          <span class="badge {{ badge_mod }}">{{ item.source_type }}</span>
+      <article class="digest-item" id="{{ sec_id }}-{{ loop.index }}">
+        <div class="item-eyebrow">
+          <span class="{% if item.source_type == '一手' %}source-kind--primary{% endif %}">{{ item.source_type }}</span>
           {% if item.is_supplement %}
-          <span class="badge badge--supplement">补位</span>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span class="source-supp">补位</span>
           {% endif %}
-          <span class="item-source">{{ item.source_name }}</span>
-          <time class="item-time">{{ item.published_at_display }}</time>
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <span>{{ item.source_name }}</span>
+          {% if item.published_at_display %}
+          <span class="meta-dot" aria-hidden="true">·</span>
+          <time>{{ item.published_at_display }}</time>
+          {% endif %}
         </div>
 
         <h3 class="item-title">
           <a href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">{{ item.title_zh or item.display_title }}</a>
         </h3>
+
         {% if item.title_zh and item.title_original and item.title_original != item.title_zh %}
-        <p class="item-title-original">{{ item.title_original }}</p>
+        <p class="item-subkey{% if item.section == 'github' %} item-subkey--repo{% endif %}">{{ item.title_original }}</p>
         {% endif %}
 
         <p class="item-summary">{{ item.summary }}</p>
 
         {% if item.why %}
-        <div class="item-why">
-          <span class="why-label">为什么值得看</span>
-          <span class="why-text">{{ item.why }}</span>
-        </div>
+        <p class="item-comment"><strong class="comment-mark">简评</strong>{{ item.why }}</p>
         {% endif %}
-
-        <div class="item-actions">
-          <a class="source-link" href="{{ item.canonical_url }}" target="_blank" rel="noopener noreferrer">阅读原文</a>
-        </div>
       </article>
       {% endfor %}
     </div>

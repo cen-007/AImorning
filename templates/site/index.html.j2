@@ -6,7 +6,7 @@
 {% block content %}
 <header class="archive-hero">
   <h1 class="archive-title">每日 AI 与科技晨报</h1>
-  <p class="archive-lead">每天清晨精选 AI、科技创新与 GitHub 开源动态，10–15 分钟完成高质量信息校准。以下展示近 90 天完整归档。</p>
+  <p class="archive-lead">每天清晨精选 AI、科技创新与 GitHub 开源动态，10–15 分钟完成高质量信息校准。以下展示近 90 天归档。</p>
 </header>
 
 {% if issues %}
@@ -22,7 +22,7 @@
         <span class="archive-date-wrap">
           <span class="archive-date">{{ issue.date }}</span>
           {% if loop.first %}
-          <span class="latest-pill">最新</span>
+          <span class="latest-mark">最新</span>
           {% endif %}
         </span>
         <span class="archive-meta">{{ issue.meta }}</span>
