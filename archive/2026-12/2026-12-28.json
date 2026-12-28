@@ -1,0 +1,133 @@
+{
+  "date": "2026-12-28",
+  "schema_version": 1,
+  "brief": [
+    "DeepMind 为 Gemini 加密码分析防护，禁止用于削弱加密安全",
+    "论文称首次实现 37、38 步 SHA-512 实用碰撞攻击",
+    "作者提出在 GPU 上并行解析 JSON 的算法并逐步拆解"
+  ],
+  "ai_items": [
+    {
+      "id": "deepmind_blog#1",
+      "section": "ai",
+      "title_zh": "DeepMind 为 Gemini 部署密码分析安全防护",
+      "title_original": "Dedicated cryptanalysis safeguards for Gemini",
+      "lang": "en",
+      "source_name": "Google DeepMind Blog",
+      "source_type": "一手",
+      "published_at_display": "2026-12-27 22:50",
+      "summary": "DeepMind 更新 Gemini 禁用政策，明确禁止用其削弱广泛使用加密方案的安全，并已在最新模型 Carbon、Neon 上线防护，阻止破解加密或削弱密码学困难性假设。官方称仅影响极少数特定请求，防御性安全、密码学教育与数学证明不受影响。",
+      "why": "AI 首次被明确限制用于密码分析，为模型滥用划边界",
+      "canonical_url": "https://deepmind.google/blog/dedicated-cryptanalysis-safeguards-for-gemini",
+      "is_supplement": false,
+      "event_cluster": "gemini-cryptanalysis-safeguards"
+    },
+    {
+      "id": "hacker_news#7",
+      "section": "ai",
+      "title_zh": "日本 2026 年度词：被 AI 淘汰的「ギュられる」",
+      "title_original": "Japan's word of the year is 'gyurareru', a term for losing your job to AI",
+      "lang": "en",
+      "source_name": "Hacker News",
+      "source_type": "社区",
+      "published_at_display": "2026-12-27 17:16",
+      "summary": "日本三省堂将网络俚语「ギュられる」选为 2026 年度词。该词由 singularity 的「gyu」加被动后缀构成，形容人被 AI 超越、淘汰；编辑称选词也有自勉之意。竞争对手小学馆则选了意为「疲劳」的后缀「–zukare」。",
+      "why": "年度词折射 AI 就业冲击已进入日常语汇",
+      "canonical_url": "https://www.nippon.com/en/articles/-/58275",
+      "is_supplement": false,
+      "event_cluster": "japan-ai-job-loss-word"
+    }
+  ],
+  "tech_items": [
+    {
+      "id": "hacker_news#6",
+      "section": "tech",
+      "title_zh": "新论文提出针对 SHA-512 的实用碰撞攻击",
+      "title_original": "New Collision Attacks on SHA-512",
+      "lang": "en",
+      "source_name": "Hacker News",
+      "source_type": "社区",
+      "published_at_display": "2026-12-27 19:10",
+      "summary": "预印本论文提出首个针对 37、38 步 SHA-512 的实用标准 IV 碰撞攻击，搜索复杂度降至 2^52.39 与 2^53.58 次压缩，并给出具体碰撞消息对；39 步理论攻击改进至 2^93.01 次压缩。攻击针对缩减轮数版本，非完整 SHA-512。",
+      "why": "推进 SHA-512 安全余量评估，但不威胁完整版",
+      "canonical_url": "https://eprint.iacr.org/2026/3595",
+      "is_supplement": false,
+      "event_cluster": "sha512-collision-attack"
+    },
+    {
+      "id": "hacker_news#8",
+      "section": "tech",
+      "title_zh": "GPU 上解析 JSON 的算法：JSON Huang",
+      "title_original": "JSON Huang: an algorithm for parsing JSON on GPUs",
+      "lang": "en",
+      "source_name": "Hacker News",
+      "source_type": "社区",
+      "published_at_display": "2026-12-28 00:51",
+      "summary": "作者撰文拆解在 GPU 上解析 JSON 的算法：将字节序列转为扁平 token 数组，分 6 步完成字符串判定、token 边界识别与嵌套深度计算，并以自研 Rust 库 pleasant 实现并行。目标是在吞吐与能效上超过 simdjson，后续将发布各阶段优化与基准测试。",
+      "why": "把顺序解析改写成并行原语，探索 GPU 处理文档数据的新路径",
+      "canonical_url": "http://chunkofcoal.com/posts/gpu-json",
+      "is_supplement": false,
+      "event_cluster": "gpu-json-parsing"
+    },
+    {
+      "id": "hacker_news#9",
+      "section": "tech",
+      "title_zh": "Asahi Linux 发布 Linux 7.4 进展报告，改进音频采样率",
+      "title_original": "Asahi Linux Progress Linux 7.4",
+      "lang": "en",
+      "source_name": "Hacker News",
+      "source_type": "社区",
+      "published_at_display": "2026-12-27 18:13",
+      "summary": "Asahi Linux 发布 Linux 7.4 进展报告：M5 系列初始 DeviceTree 已提交，可启动到帧缓冲；M3 的 CPU 工作点信息也已提交，用于能效感知调度。音频方面，扬声器采样率上限提至 96kHz、耳机孔至 192kHz，并修复 M1 MacBook Air/Pro 在 96kHz 下 speakersafetyd 崩溃。",
+      "why": "Apple Silicon 上游支持继续推进，音频与调度改善明显",
+      "canonical_url": "https://asahilinux.org/2026/12/progress-report-7-4",
+      "is_supplement": false,
+      "event_cluster": "asahi-linux-7-4"
+    }
+  ],
+  "github_items": [
+    {
+      "id": "github_trending#6",
+      "section": "github",
+      "title_zh": "MinerU 4.5 发布：更小模型、更快解析，适配复杂文档",
+      "title_original": "opendatalab/MinerU",
+      "lang": "en",
+      "source_name": "GitHub Trending",
+      "source_type": "社区",
+      "published_at_display": "2026-12-28 10:52",
+      "summary": "开源文档解析项目 MinerU 发布 4.5 版本：标准档在 OmniDocBench 1.6 得分 95.71，支持超长、超宽与折叠页文档及扫描件倾斜矫正；Basic 档以更低模型规模达到 93.07，默认包在 ONNX GPU 上解析约快 3 倍。核心 wheel 从 3.8MB 减至 1.1MB。",
+      "why": "降低文档转 Markdown/结构化数据的部署门槛与算力开销",
+      "canonical_url": "https://github.com/opendatalab/MinerU",
+      "is_supplement": false,
+      "event_cluster": "mineru"
+    },
+    {
+      "id": "github_trending#10",
+      "section": "github",
+      "title_zh": "Everything 项目：从零重写并开源各类专有软件",
+      "title_original": "HeyPuter/everything",
+      "lang": "en",
+      "source_name": "GitHub Trending",
+      "source_type": "社区",
+      "published_at_display": "2026-12-28 10:52",
+      "summary": "HeyPuter 推出 Everything 项目，以单仓库从零重建并开源各类专有软件：覆盖电子表格、文档、演示等办公套件，以及会议、聊天、邮件、图像与视频编辑、CAD、工程设计和财务管理等应用。项目要求 Node.js 22.12 以上，可在 src 对应目录安装依赖并本地启动。",
+      "why": "试图以单仓库重做整套专有软件，路线激进且待验证",
+      "canonical_url": "https://github.com/HeyPuter/everything",
+      "is_supplement": false,
+      "event_cluster": "puter-everything"
+    }
+  ],
+  "trend_text": null,
+  "page_url": "https://cen-007.github.io/AImorning/posts/2026-12-28.html",
+  "first_hand_ratio": 0.1429,
+  "health": {
+    "status_label": "降级",
+    "sources_ok": 8,
+    "sources_total": 8,
+    "critic_fixes": 0,
+    "elapsed_seconds": 45,
+    "warnings": [
+      "hf_daily_papers 疑似停更（超过新鲜度阈值）"
+    ]
+  }
+}

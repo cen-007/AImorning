@@ -60,6 +60,48 @@
       "title": "Tiny trackers are unlocking the lives of insects",
       "event_cluster": "tiny-insect-trackers",
       "date": "2026-12-27"
+    },
+    {
+      "key": "http://chunkofcoal.com/posts/gpu-json",
+      "title": "JSON Huang: an algorithm for parsing JSON on GPUs",
+      "event_cluster": "gpu-json-parsing",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://asahilinux.org/2026/12/progress-report-7-4",
+      "title": "Asahi Linux Progress Linux 7.4",
+      "event_cluster": "asahi-linux-7-4",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://deepmind.google/blog/dedicated-cryptanalysis-safeguards-for-gemini",
+      "title": "Dedicated cryptanalysis safeguards for Gemini",
+      "event_cluster": "gemini-cryptanalysis-safeguards",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://eprint.iacr.org/2026/3595",
+      "title": "New Collision Attacks on SHA-512",
+      "event_cluster": "sha512-collision-attack",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://github.com/HeyPuter/everything",
+      "title": "HeyPuter/everything",
+      "event_cluster": "puter-everything",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://github.com/opendatalab/MinerU",
+      "title": "opendatalab/MinerU",
+      "event_cluster": "mineru",
+      "date": "2026-12-28"
+    },
+    {
+      "key": "https://www.nippon.com/en/articles/-/58275",
+      "title": "Japan's word of the year is 'gyurareru', a term for losing your job to AI",
+      "event_cluster": "japan-ai-job-loss-word",
+      "date": "2026-12-28"
     }
   ]
 }
