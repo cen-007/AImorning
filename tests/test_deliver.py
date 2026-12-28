@@ -17,6 +17,7 @@ SRC = ROOT / "src"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from aimorning.config_schema import AppConfig, load_app_config
 from aimorning.deliver import (
     EXIT_DELIVERY_FAILED,
     EXIT_OK,
@@ -129,8 +130,8 @@ def _sample_report(*, item_count: int = 12) -> DigestReport:
     )
 
 
-def _load_settings() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+def _load_settings() -> AppConfig:
+    return load_app_config(ROOT / "config" / "settings.yaml")
 
 
 class TestDeliverClosure(unittest.TestCase):
@@ -184,7 +185,7 @@ class TestDeliverClosure(unittest.TestCase):
 
     def test_resend_provider_switch_via_env(self) -> None:
         settings = _load_settings()
-        self.assertEqual(resolve_email_provider(settings["deliver"], env={"EMAIL_PROVIDER": "resend"}), "resend")
+        self.assertEqual(resolve_email_provider(settings.digest.deliver, env={"EMAIL_PROVIDER": "resend"}), "resend")
 
         captured: list[dict[str, Any]] = []
 
@@ -291,7 +292,8 @@ class TestDeliverClosure(unittest.TestCase):
             root = Path(tmp)
             cfg_dir = root / "config"
             cfg_dir.mkdir()
-            (cfg_dir / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+            settings_raw = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+            (cfg_dir / "settings.yaml").write_text(yaml.safe_dump(settings_raw), encoding="utf-8")
 
             _, json_arch = archive_paths_for_date(root / "archive", "2026-12-26")
             atomic_write_json(json_arch, report.to_dict())

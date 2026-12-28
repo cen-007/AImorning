@@ -27,6 +27,8 @@
 | [decisions/2026-12-22-v1技术选型.md](decisions/2026-12-22-v1技术选型.md) | ADR-0001：运行时、依赖、模块、LLM/Enrich/Critic 契约与测试 |
 | [decisions/2026-12-23-v1.1二轮对齐.md](decisions/2026-12-23-v1.1二轮对齐.md) | ADR-0002：二轮调研痛点、用户决策与否决方案 |
 | [decisions/2026-12-26-v1.2收敛重构.md](decisions/2026-12-26-v1.2收敛重构.md) | ADR-0003：Phase 0 收敛重构、极简强类型 Event Sourcing 与 CI Bug 修复 |
+| [decisions/2026-12-28-v2架构升级与Horizon借鉴.md](decisions/2026-12-28-v2架构升级与Horizon借鉴.md) | ADR-0004：对标 Horizon 2.0 的 v2 架构决策、评注审查与安全/防偏移边界 |
+| [docs/v2-iteration-plan.md](docs/v2-iteration-plan.md) | v2 敏捷 TDD 垂直切片蓝图（V2-S0 ~ V2-S8，供主推进会话直接施工） |
 | [WORKLOG.md](WORKLOG.md) | 工作日志（共享 vault 项目日志页的普通镜像；权威实体在 Obsidian vault） |
 
 ## 仓库结构速览（v1.2 · M2 闭环）

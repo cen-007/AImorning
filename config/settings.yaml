@@ -1,118 +1,112 @@
-timezone: Asia/Shanghai
+schema_version: 2
 
-llm:
-  provider: openai_compatible
-  base_url: https://opencode.ai/zen/go/v1  # 环境变量 LLM_BASE_URL 可覆盖
-  model: deepseek-v4.1-flash               # 环境变量 LLM_MODEL 可覆盖；全局打分、聚类与 Pass 1 写作
-  critic_enabled: false                    # 默认关闭 Pass 2 审校，Pass 1 跑稳后按需开启
-  critic_model: deepseek-v4.1-flash        # 开启审校时可切换更高阶模型
-  max_candidates: 70
-  max_tokens_score: 16384                  # 探针 B 实测 35 条占 5344 tokens，满载 70 条放宽至 16384 防截断
-  max_tokens_write: 16384                  # single 模式 10 条占 5381 tokens，满载 20 条放宽至 16384 防截断
-  temperature_score: 0.1
-  temperature_write: 0.3
-  temperature_critic: 0.1
-  timeout_seconds: 90
-  max_retries: 1
+collection:
+  windows:
+    primary_hours: 24
+    supplement_hours: 48
+  fetch:
+    per_source_timeout_seconds: 15
+    total_timeout_seconds: 90
+    max_workers: 6
+    description_max_chars: 400
+  signals:
+    hn_top_n: 30
+    hn_min_points: 100
+    lobsters_top_n: 15
+    techmeme_top_n: 20
+    hf_daily_top_n: 20
+    github_daily_top_n: 10
+    github_weekly_top_n: 10
+    per_source_max_candidates: 5
+  enrich:
+    max_chars: 3000
+    timeout_seconds: 10
+    github_stale_days: 180
 
-weekday:
-  ai: {min: 6, max: 8}
-  tech: {min: 5, max: 7}
-  github: {count: 5}
+processing:
+  llm:
+    provider: openai_compatible
+    base_url: https://opencode.ai/zen/go/v1  # 环境变量 LLM_BASE_URL 可覆盖
+    model: deepseek-v4.1-flash               # 环境变量 LLM_MODEL 可覆盖；全局打分、聚类与 Pass 1 写作
+    critic_enabled: false                    # 默认关闭 Pass 2 审校，V2-S6 落地后按需开启
+    critic_model: deepseek-v4.1-flash        # 开启审校时可切换更高阶模型
+    max_candidates: 70
+    max_tokens_score: 16384                  # 探针 B 实测 35 条占 5344 tokens，满载 70 条放宽至 16384 防截断
+    max_tokens_write: 16384                  # single 模式 10 条占 5381 tokens，满载 20 条放宽至 16384 防截断
+    temperature_score: 0.1
+    temperature_write: 0.3
+    temperature_critic: 0.1
+    timeout_seconds: 90
+    max_retries: 1
+  dedupe:
+    title_similarity: 0.88
+    token_jaccard: 0.75
+    tracking_params:
+      - utm_source
+      - utm_medium
+      - utm_campaign
+      - utm_term
+      - utm_content
+      - utm_id
+      - fbclid
+      - gclid
+      - mc_cid
+      - mc_eid
+      - igshid
+  select:
+    min_final_score: 3.0
+    min_importance: 3.0
+    t4_max_per_day: 2
+    supplement_tiers: [T2, T3]
+    first_handedness_target: 0.60
+    weekday:
+      ai: {min: 6, max: 8}
+      tech: {min: 5, max: 7}
+      github: {count: 5}
+    weekend:
+      per_section: {min: 3, max: 5}
+      total_max: 10
+  write_guardrails:
+    summary_min_chars: 40                    # 弹性下界（Prompt 仍要求 60-120）
+    summary_max_chars: 180                   # 弹性上界
+    why_max_chars: 65                        # 弹性上界（Prompt 仍要求 <=40）
 
-weekend:
-  per_section: {min: 3, max: 5}
-  total_max: 10
+digest:
+  locale: zh-CN                              # zh / zh-CN / zh-Hans 统一归口简体中文
+  synthesis:
+    brief_mode: extractive_llm               # extractive_llm | off
+    trend_mode: auto                         # auto | always | off
+  render:
+    site_theme: site                         # templates/<site_theme>/，邮件与网页模板解耦
+    email_max_bytes: 102400                  # 邮件 HTML 上限 100 KB，防邮箱折叠截断
+    generate_rss: true                       # 反向输出 site/feed.xml
+  deliver:
+    email_provider: qq_smtp                  # qq_smtp | resend
+    site_base_url: "https://cen-007.github.io/AImorning"
+    repo_slug: "cen-007/AImorning"
+    smtp:
+      host: smtp.qq.com
+      port: 465
+      timeout_seconds: 25
+    resend:
+      endpoint: https://api.resend.com/emails
+      from_address: "AImorning <onboarding@resend.dev>"
+    pushplus:
+      endpoint: https://www.pushplus.plus/send
+      mode: summary_link                     # 固定发 1 条免梯子自包含卡片
+      retry: 2
 
-windows:
-  primary_hours: 24
-  supplement_hours: 48
-
-collect:
-  per_source_timeout_seconds: 15
-  total_timeout_seconds: 90
-  max_workers: 6
-  description_max_chars: 400
-
-enrich:
-  max_chars: 3000
-  timeout_seconds: 10
-  github_stale_days: 180
-
-signals:
-  hn_top_n: 30
-  hn_min_points: 100
-  lobsters_top_n: 15
-  techmeme_top_n: 20
-  hf_daily_top_n: 20
-  github_daily_top_n: 10
-  github_weekly_top_n: 10
-  per_source_max_candidates: 5
-
-select:
-  min_final_score: 3.0
-  min_importance: 3
-  t4_max_per_day: 2
-  supplement_tiers: [T2, T3]
-  first_handedness_target: 0.60
-
-health:
-  consecutive_fail_alert: 3       # 单源连续 3 个自然日失败时告警
-  zero_output_days_alert: 7       # 单源连续 7 个自然日零产出时告警
-
-shortfall:
-  weekday_min_total: 12
-  abort_min_total_candidates: 5   # 预筛候选低于此值触发止损退出
-
-retention:
-  scan_days: 90                   # 日常投影扫描近 90 天事件文件
-  seen_days: 7
-  health_days: 7
-
-dedupe:
-  title_similarity: 0.88
-  token_jaccard: 0.75
-  tracking_params:
-    - utm_source
-    - utm_medium
-    - utm_campaign
-    - utm_term
-    - utm_content
-    - utm_id
-    - fbclid
-    - gclid
-    - mc_cid
-    - mc_eid
-    - igshid
-
-write_guardrails:
-  summary_min_chars: 40           # 弹性下界（Prompt 仍要求 60-120）
-  summary_max_chars: 180          # 弹性上界
-  why_max_chars: 65               # 弹性上界（Prompt 仍要求 <=40）
-
-render:
-  site_theme: site                # templates/<site_theme>/，邮件与网页模板解耦
-  email_max_bytes: 102400         # 邮件 HTML 上限 100 KB，防邮箱折叠截断
-  generate_rss: true              # 反向输出 site/feed.xml
-
-deliver:
-  email_provider: qq_smtp         # qq_smtp | resend
-  site_base_url: "https://cen-007.github.io/AImorning"
-  repo_slug: "cen-007/AImorning"
-
-smtp:
-  host: smtp.qq.com
-  port: 465
-  timeout_seconds: 25
-
-resend:
-  endpoint: https://api.resend.com/emails
-  from_address: "AImorning <onboarding@resend.dev>"
-
-pushplus:
-  endpoint: https://www.pushplus.plus/send
-  mode: summary_link              # 固定发 1 条：速览 + 目录 + Pages 链接
-  retry: 2
-
-logging:
-  level: INFO
+runtime:
+  timezone: Asia/Shanghai
+  health:
+    consecutive_fail_alert: 3                # 单源连续 3 个自然日失败时告警
+    zero_output_days_alert: 7                # 单源连续 7 个自然日零产出时告警
+  shortfall:
+    weekday_min_total: 12
+    abort_min_total_candidates: 5            # 预筛候选低于此值触发止损退出
+  retention:
+    scan_days: 90                            # 日常投影扫描近 90 天事件文件
+    seen_days: 7
+    health_days: 7
+  logging:
+    level: INFO

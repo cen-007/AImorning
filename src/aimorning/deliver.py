@@ -20,6 +20,7 @@ from typing import Any
 
 import httpx
 
+from aimorning.config_schema import AppConfig, DeliverConfig
 from aimorning.http import create_http_client
 from aimorning.models import DeliveryAttempted, DigestItem, DigestReport
 from aimorning.render import render_email_html, render_markdown
@@ -40,7 +41,7 @@ class DeliverOutcome:
 
 
 def resolve_email_provider(
-    deliver_cfg: dict[str, Any],
+    deliver_cfg: DeliverConfig,
     env: dict[str, str] | None = None,
 ) -> str:
     """解析主邮件通道：环境变量 EMAIL_PROVIDER > config/settings.yaml > qq_smtp。"""
@@ -48,7 +49,7 @@ def resolve_email_provider(
     env_val = str(source.get("EMAIL_PROVIDER") or "").strip().lower()
     if env_val:
         return env_val
-    return str(deliver_cfg.get("email_provider") or "qq_smtp").strip().lower()
+    return deliver_cfg.email_provider.strip().lower()
 
 
 def build_pushplus_card_markdown(report: DigestReport, *, max_items: int = 10) -> str:
@@ -90,19 +91,19 @@ def send_email_qq_smtp(
     subject: str,
     plain_text: str,
     html_text: str,
-    settings: dict[str, Any],
+    settings: AppConfig,
     env: dict[str, str] | None = None,
     smtp_factory: Callable[..., Any] = smtplib.SMTP_SSL,
 ) -> None:
     """通过 QQ 邮箱 SMTP_SSL (465) 发送纯文本 + HTML 邮件。"""
     source = env if env is not None else os.environ
-    smtp_cfg = settings.get("smtp", {})
+    smtp_cfg = settings.digest.deliver.smtp
     user = str(source.get("QQ_SMTP_USER") or "").strip()
     auth_code = str(source.get("QQ_SMTP_AUTH_CODE") or "").strip()
     mail_to = str(source.get("MAIL_TO") or user).strip()
-    host = str(source.get("QQ_SMTP_HOST") or smtp_cfg.get("host") or "smtp.qq.com").strip()
-    port = int(source.get("QQ_SMTP_PORT") or smtp_cfg.get("port") or 465)
-    timeout = float(smtp_cfg.get("timeout_seconds", 25))
+    host = str(source.get("QQ_SMTP_HOST") or smtp_cfg.host).strip()
+    port = int(source.get("QQ_SMTP_PORT") or smtp_cfg.port)
+    timeout = smtp_cfg.timeout_seconds
 
     if not user or not auth_code:
         raise ValueError("缺少 QQ_SMTP_USER 或 QQ_SMTP_AUTH_CODE 凭据")
@@ -126,17 +127,17 @@ def send_email_resend(
     subject: str,
     plain_text: str,
     html_text: str,
-    settings: dict[str, Any],
+    settings: AppConfig,
     env: dict[str, str] | None = None,
     http_transport: httpx.BaseTransport | None = None,
 ) -> None:
     """通过 Resend HTTP API 发送 HTML 邮件（免域名 onboarding@resend.dev 可直投注册本人邮箱）。"""
     source = env if env is not None else os.environ
-    resend_cfg = settings.get("resend", {})
+    resend_cfg = settings.digest.deliver.resend
     api_key = str(source.get("RESEND_API_KEY") or "").strip()
     mail_to = str(source.get("MAIL_TO") or source.get("QQ_SMTP_USER") or "").strip()
-    endpoint = str(resend_cfg.get("endpoint") or "https://api.resend.com/emails").strip()
-    from_addr = str(resend_cfg.get("from_address") or "AImorning <onboarding@resend.dev>").strip()
+    endpoint = resend_cfg.endpoint.strip()
+    from_addr = resend_cfg.from_address.strip()
 
     if not api_key:
         raise ValueError("缺少 RESEND_API_KEY 凭据")
@@ -162,17 +163,17 @@ def send_pushplus_card(
     *,
     title: str,
     content_markdown: str,
-    settings: dict[str, Any],
+    settings: AppConfig,
     env: dict[str, str] | None = None,
     http_transport: httpx.BaseTransport | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> None:
     """向 PushPlus 固定发送 1 条自包含 Markdown 补发卡片，校验 HTTP 与 JSON code == 200。"""
     source = env if env is not None else os.environ
-    pp_cfg = settings.get("pushplus", {})
+    pp_cfg = settings.digest.deliver.pushplus
     token = str(source.get("PUSHPLUS_TOKEN") or "").strip()
-    endpoint = str(pp_cfg.get("endpoint") or "https://www.pushplus.plus/send").strip()
-    max_retries = max(0, int(pp_cfg.get("retry", 2)))
+    endpoint = pp_cfg.endpoint.strip()
+    max_retries = max(0, pp_cfg.retry)
 
     if not token:
         raise ValueError("缺少 PUSHPLUS_TOKEN 凭据")
@@ -229,7 +230,7 @@ def ping_healthchecks(
 def deliver_report(
     report: DigestReport,
     *,
-    settings: dict[str, Any],
+    settings: AppConfig,
     env: dict[str, str] | None = None,
     templates_dir: Path | None = None,
     smtp_factory: Callable[..., Any] = smtplib.SMTP_SSL,
@@ -237,15 +238,15 @@ def deliver_report(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> DeliverOutcome:
     """执行主邮件投递 -> 失败则 PushPlus 单条补发 -> 成功则 Ping 心跳，返回事件与退出码。"""
-    deliver_cfg = settings.get("deliver", {})
-    render_cfg = settings.get("render", {})
+    deliver_cfg = settings.digest.deliver
+    render_cfg = settings.digest.render
     provider = resolve_email_provider(deliver_cfg, env=env)
     subject = f"AImorning · {report.date}"
-    plain_text = render_markdown(report)
+    plain_text = render_markdown(report, locale=settings.digest.locale)
     html_text = render_email_html(
         report,
         templates_dir=templates_dir,
-        max_bytes=int(render_cfg.get("email_max_bytes", 102400)),
+        max_bytes=render_cfg.email_max_bytes,
     )
 
     events: list[DeliveryAttempted] = []

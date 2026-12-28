@@ -14,6 +14,7 @@ import httpx
 
 from aimorning.adapters import parse_timestamp
 from aimorning.collect import probe_enrich_candidate
+from aimorning.config_schema import AppConfig
 from aimorning.http import create_http_client
 from aimorning.models import ScoredItem
 
@@ -33,7 +34,7 @@ def enrich_selected_items(
     selected: Sequence[ScoredItem],
     *,
     now: datetime,
-    settings: dict[str, Any],
+    settings: AppConfig,
     github_reserve: Sequence[ScoredItem] = (),
     github_token: str | None = None,
     transport: httpx.BaseTransport | None = None,
@@ -41,12 +42,12 @@ def enrich_selected_items(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[list[ScoredItem], dict[str, Any]]:
     """并发补全入围条目的正文/README；GitHub 空 README 或僵尸仓自动用候补池顺位替换。"""
-    enrich_cfg = settings.get("enrich", {})
-    collect_cfg = settings.get("collect", {})
-    max_chars = int(enrich_cfg.get("max_chars", 3000))
-    timeout_seconds = float(enrich_cfg.get("timeout_seconds", 10))
-    github_stale_days = int(enrich_cfg.get("github_stale_days", 180))
-    max_workers = max(1, int(collect_cfg.get("max_workers", 6)))
+    enrich_cfg = settings.collection.enrich
+    fetch_cfg = settings.collection.fetch
+    max_chars = enrich_cfg.max_chars
+    timeout_seconds = enrich_cfg.timeout_seconds
+    github_stale_days = enrich_cfg.github_stale_days
+    max_workers = max(1, fetch_cfg.max_workers)
     token = github_token if github_token is not None else (os.environ.get("GITHUB_TOKEN") or None)
 
     def _enrich_one(item: ScoredItem) -> dict[str, Any]:

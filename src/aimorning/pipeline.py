@@ -135,16 +135,16 @@ def run_llm_probe_only(
     return exit_code
 
 
-def _load_settings_optional(config_dir: Path) -> dict[str, Any]:
+def _load_app_config_optional(config_dir: Path) -> Any | None:
     path = config_dir / "settings.yaml"
     if not path.is_file():
-        return {}
+        return None
     try:
-        from aimorning.collect import load_yaml_mapping
+        from aimorning.config_schema import load_app_config
 
-        return load_yaml_mapping(path)
+        return load_app_config(path)
     except ImportError:
-        return {}
+        return None
 
 
 def _run_generate_stage(
@@ -157,7 +157,8 @@ def _run_generate_stage(
     sleep_fn: Callable[[float], None] = time.sleep,
     templates_dir: Path | None = None,
 ) -> int:
-    from aimorning.collect import fetch_single_source, load_yaml_mapping
+    from aimorning.collect import fetch_single_source
+    from aimorning.config_schema import load_app_config, load_sources_config
     from aimorning.enrich import enrich_selected_items
     from aimorning.filter import prefilter_and_dedupe
     from aimorning.llm import (
@@ -181,27 +182,27 @@ def _run_generate_stage(
             return EXIT_OK
 
     t0 = time.monotonic()
-    settings = load_yaml_mapping(cfg.config_dir / "settings.yaml")
-    sources_cfg = load_yaml_mapping(cfg.config_dir / "sources.yaml")
-    enabled_sources = [s for s in sources_cfg.get("sources", []) if s.get("enabled")]
+    settings = load_app_config(cfg.config_dir / "settings.yaml")
+    sources_cfg = load_sources_config(cfg.config_dir / "sources.yaml")
+    enabled_sources = [s for s in sources_cfg.sources if s.enabled]
     if not enabled_sources:
         logger.error("config/sources.yaml 中无任何 enabled: true 的信源")
         return EXIT_GENERATION_FAILED
 
     current_now = now or now_shanghai()
-    collect_cfg = settings.get("collect", {})
-    llm_cfg = settings.get("llm", {})
-    health_cfg = settings.get("health", {})
-    shortfall_cfg = settings.get("shortfall", {})
-    retention_cfg = settings.get("retention", {})
-    render_cfg = settings.get("render", {})
-    deliver_cfg = settings.get("deliver", {})
+    fetch_cfg = settings.collection.fetch
+    llm_cfg = settings.processing.llm
+    health_cfg = settings.runtime.health
+    shortfall_cfg = settings.runtime.shortfall
+    retention_cfg = settings.runtime.retention
+    render_cfg = settings.digest.render
+    deliver_cfg = settings.digest.deliver
 
-    max_workers = max(1, int(collect_cfg.get("max_workers", 6)))
+    max_workers = max(1, fetch_cfg.max_workers)
     github_token = os.environ.get("GITHUB_TOKEN") or None
 
     # 1. Collect（并发抓取所有已启用信源）
-    def _collect_one(src: dict[str, Any]) -> Any:
+    def _collect_one(src: Any) -> Any:
         return fetch_single_source(
             src,
             settings=settings,
@@ -250,7 +251,7 @@ def _run_generate_stage(
     event_file_override = dry_run_event_file(cfg.out_dir, cfg.date) if cfg.dry_run else None
     event_root = cfg.out_dir if cfg.dry_run else cfg.events_dir
 
-    abort_min = int(shortfall_cfg.get("abort_min_total_candidates", 5))
+    abort_min = shortfall_cfg.abort_min_total_candidates
     if len(filtered_candidates) < abort_min:
         logger.error(
             "预筛有效候选仅 %d 条（低于止损阈值 %d），中止本次生成",
@@ -279,8 +280,8 @@ def _run_generate_stage(
         client = OpenAICompatibleLLMClient(
             api_key=api_key,
             base_url=base_url,
-            timeout_seconds=float(llm_cfg.get("timeout_seconds", 90)),
-            max_retries=int(llm_cfg.get("max_retries", 1)),
+            timeout_seconds=llm_cfg.timeout_seconds,
+            max_retries=llm_cfg.max_retries,
         )
 
     # 4. Pass 0 全局打分与配额选品
@@ -288,8 +289,8 @@ def _run_generate_stage(
         client,
         filtered_candidates,
         model=model,
-        temperature=float(llm_cfg.get("temperature_score", 0.1)),
-        max_tokens=int(llm_cfg.get("max_tokens_score", 16384)),
+        temperature=llm_cfg.temperature_score,
+        max_tokens=llm_cfg.max_tokens_score,
     )
     selected, github_reserve, select_meta = select_items(
         scored,
@@ -322,8 +323,8 @@ def _run_generate_stage(
         warnings.extend(
             detect_unhealthy_sources(
                 health_state,
-                consecutive_fail_alert=int(health_cfg.get("consecutive_fail_alert", 3)),
-                zero_output_days_alert=int(health_cfg.get("zero_output_days_alert", 7)),
+                consecutive_fail_alert=health_cfg.consecutive_fail_alert,
+                zero_output_days_alert=health_cfg.zero_output_days_alert,
             )
         )
     for r in probe_results:
@@ -340,7 +341,7 @@ def _run_generate_stage(
     if select_meta.get("shortfall") or sources_ok < sources_total:
         status_label = "降级"
 
-    site_base = str(deliver_cfg.get("site_base_url") or "").rstrip("/")
+    site_base = deliver_cfg.site_base_url.rstrip("/")
     page_url = f"{site_base}/posts/{cfg.date}.html" if site_base else None
     fh_count = sum(1 for s in enriched_selected if s.candidate.tier in ("T1", "T2"))
     first_hand_ratio = round(fh_count / len(enriched_selected), 4) if enriched_selected else 0.0
@@ -427,8 +428,9 @@ def _run_generate_stage(
             report,
             cfg.out_dir,
             run_meta=run_meta,
+            locale=settings.digest.locale,
             templates_dir=templates_dir,
-            max_bytes=int(render_cfg.get("email_max_bytes", 102400)),
+            max_bytes=render_cfg.email_max_bytes,
         )
         logger.info(
             "Dry-run 样刊已生成：%s, %s, %s",
@@ -440,15 +442,15 @@ def _run_generate_stage(
 
     # Live 模式：写强契约归档快照 + Markdown，并由 event_store 单向投影更新 state/
     md_arch_path.parent.mkdir(parents=True, exist_ok=True)
-    md_arch_path.write_text(render_markdown(report), encoding="utf-8")
+    md_arch_path.write_text(render_markdown(report, locale=settings.digest.locale), encoding="utf-8")
     atomic_write_json(json_arch_path, report.to_dict())
     rebuild_and_write_projections(
         cfg.events_dir,
         cfg.state_dir,
         today=cfg.date,
-        scan_days=int(retention_cfg.get("scan_days", 90)),
-        seen_days=int(retention_cfg.get("seen_days", 7)),
-        health_days=int(retention_cfg.get("health_days", 7)),
+        scan_days=retention_cfg.scan_days,
+        seen_days=retention_cfg.seen_days,
+        health_days=retention_cfg.health_days,
     )
     logger.info("Live 成稿已归档至 %s 并重建 state 投影", json_arch_path)
     return EXIT_OK
@@ -457,19 +459,20 @@ def _run_generate_stage(
 def _run_render_stage(cfg: PipelineConfig, *, templates_dir: Path | None = None) -> int:
     from aimorning.render import render_site_from_archives
 
-    settings = _load_settings_optional(cfg.config_dir)
-    render_cfg = settings.get("render", {})
-    deliver_cfg = settings.get("deliver", {})
-    retention_cfg = settings.get("retention", {})
+    settings = _load_app_config_optional(cfg.config_dir)
+    site_theme = settings.digest.render.site_theme if settings is not None else "site"
+    site_base_url = settings.digest.deliver.site_base_url if settings is not None else ""
+    generate_rss = settings.digest.render.generate_rss if settings is not None else True
+    scan_days = settings.runtime.retention.scan_days if settings is not None else 90
 
     target_site_dir = (cfg.out_dir / "site") if cfg.dry_run else cfg.site_dir
     stats = render_site_from_archives(
         cfg.archive_dir,
         target_site_dir,
-        site_theme=str(render_cfg.get("site_theme", "site")),
-        site_base_url=str(deliver_cfg.get("site_base_url", "")),
-        generate_rss=bool(render_cfg.get("generate_rss", True)),
-        scan_days=int(retention_cfg.get("scan_days", 90)),
+        site_theme=site_theme,
+        site_base_url=site_base_url,
+        generate_rss=generate_rss,
+        scan_days=scan_days,
         today=cfg.date,
         templates_dir=templates_dir,
     )
@@ -490,7 +493,7 @@ def _run_deliver_stage(
         logger.info("Dry-run 模式跳过 deliver 阶段 (date=%s)", cfg.date)
         return EXIT_OK
 
-    from aimorning.collect import load_yaml_mapping
+    from aimorning.config_schema import load_app_config
     from aimorning.deliver import deliver_report
 
     # 只读幂等检查：当日已送达（sent / supplemented）且未传 --force 时跳过发信
@@ -506,8 +509,8 @@ def _run_deliver_stage(
         return EXIT_ERROR
 
     report = DigestReport.from_dict(json.loads(json_arch_path.read_text(encoding="utf-8")))
-    settings = load_yaml_mapping(cfg.config_dir / "settings.yaml")
-    retention_cfg = settings.get("retention", {})
+    settings = load_app_config(cfg.config_dir / "settings.yaml")
+    retention_cfg = settings.runtime.retention
 
     outcome = deliver_report(
         report,
@@ -531,9 +534,9 @@ def _run_deliver_stage(
         cfg.events_dir,
         cfg.state_dir,
         today=cfg.date,
-        scan_days=int(retention_cfg.get("scan_days", 90)),
-        seen_days=int(retention_cfg.get("seen_days", 7)),
-        health_days=int(retention_cfg.get("health_days", 7)),
+        scan_days=retention_cfg.scan_days,
+        seen_days=retention_cfg.seen_days,
+        health_days=retention_cfg.health_days,
     )
     return outcome.exit_code
 

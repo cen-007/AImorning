@@ -19,6 +19,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from aimorning.config_schema import AppConfig, load_app_config
 from aimorning.enrich import enrich_selected_items
 from aimorning.event_store import iter_events
 from aimorning.filter import prefilter_and_dedupe
@@ -52,8 +53,8 @@ class _FakeLLM:
         return self._responses.pop(0)
 
 
-def _load_default_settings() -> dict[str, Any]:
-    return yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+def _load_default_settings() -> AppConfig:
+    return load_app_config(ROOT / "config" / "settings.yaml")
 
 
 class TestM2Pipeline(unittest.TestCase):
@@ -504,8 +505,8 @@ class TestM2Pipeline(unittest.TestCase):
             root = Path(tmp)
             cfg_dir = root / "config"
             cfg_dir.mkdir()
-            settings = _load_default_settings()
-            (cfg_dir / "settings.yaml").write_text(yaml.safe_dump(settings), encoding="utf-8")
+            settings_raw = yaml.safe_load((ROOT / "config" / "settings.yaml").read_text(encoding="utf-8"))
+            (cfg_dir / "settings.yaml").write_text(yaml.safe_dump(settings_raw), encoding="utf-8")
             sources = {
                 "sources": [
                     {

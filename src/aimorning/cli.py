@@ -124,6 +124,24 @@ def build_parser() -> argparse.ArgumentParser:
     trace_parser.add_argument("--events-dir", default="events", help="事件目录（默认 events）")
     trace_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
 
+    validate_parser = subparsers.add_parser(
+        "validate-config",
+        help="零网络、零 Token 强校验 config/settings.yaml 与 config/sources.yaml",
+    )
+    validate_parser.add_argument("--config-dir", default="config", help="配置目录路径（默认 config）")
+    validate_parser.add_argument(
+        "--check-env",
+        action="store_true",
+        help="同时检查 ${ENV_VAR} 与运行所需凭据（空字符串视为缺失）",
+    )
+    validate_parser.add_argument(
+        "--json",
+        dest="as_json",
+        action="store_true",
+        help="以机器可读 JSON 格式输出校验结果",
+    )
+    validate_parser.add_argument("-v", "--verbose", action="store_true", help="输出 DEBUG 级别日志")
+
     return parser
 
 
@@ -181,6 +199,25 @@ def main(argv: Sequence[str] | None = None) -> int:
         for evt in matches:
             print(json.dumps(evt.to_dict(), ensure_ascii=False))
         return EXIT_OK
+
+    if command == "validate-config":
+        from aimorning.config_schema import validate_config_dir
+
+        report = validate_config_dir(
+            config_dir,
+            check_env=bool(args.check_env),
+        )
+        if args.as_json:
+            print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+        elif report.ok:
+            print(
+                f"CONFIG OK: schema_version={report.schema_version}, locale={report.locale}, "
+                f"sources={report.sources_enabled}/{report.sources_total} enabled"
+            )
+        else:
+            for err in report.errors:
+                print(f"CONFIG ERROR: {err}")
+        return EXIT_OK if report.ok else EXIT_ERROR
 
     if command == "run":
         cfg = PipelineConfig(
