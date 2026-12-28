@@ -1,4 +1,4 @@
-"""统一 HTTP 客户端工厂与 GET 退避重试封装（Python >=3.10 兼容）。"""
+"""统一 HTTP 客户端工厂与 GET 退避重试封装（含跨源重定向敏感头剥离与 SSRF 校验）。"""
 
 from __future__ import annotations
 
@@ -9,11 +9,31 @@ from typing import Any
 
 import httpx
 
+from aimorning.security import SENSITIVE_HEADER_NAMES, is_cross_origin, validate_safe_url
+
 logger = logging.getLogger(__name__)
 
 DEFAULT_USER_AGENT = "AImorningBot/0.1 (+https://github.com/cen-007/AImorning)"
 RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
 MAX_RETRY_AFTER_SECONDS = 10.0
+
+
+class SafeHTTPClient(httpx.Client):
+    """在 httpx.Client 基础上增加跨源重定向敏感头剥离与重定向目标 SSRF 校验。"""
+
+    def _build_redirect_request(
+        self,
+        request: httpx.Request,
+        response: httpx.Response,
+    ) -> httpx.Request:
+        redirect_req = super()._build_redirect_request(request, response)
+        target_url = str(redirect_req.url)
+        validate_safe_url(target_url)
+        if is_cross_origin(str(request.url), target_url):
+            for header_name in list(redirect_req.headers.keys()):
+                if header_name.lower() in SENSITIVE_HEADER_NAMES:
+                    del redirect_req.headers[header_name]
+        return redirect_req
 
 
 def create_http_client(
@@ -23,8 +43,8 @@ def create_http_client(
     user_agent: str = DEFAULT_USER_AGENT,
     transport: httpx.BaseTransport | None = None,
 ) -> httpx.Client:
-    """创建同步 httpx.Client 实例，支持测试注入 MockTransport。"""
-    return httpx.Client(
+    """创建同步 SafeHTTPClient 实例，支持测试注入 MockTransport。"""
+    return SafeHTTPClient(
         follow_redirects=True,
         timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
         headers={"User-Agent": user_agent},
@@ -54,7 +74,8 @@ def get_with_retry(
     max_retries: int = 2,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> httpx.Response:
-    """执行 GET 请求，仅对网络/超时错误、429 与 5xx 退避重试，非重试错误立即抛出。"""
+    """执行 GET 请求（先做安全 URL 校验），仅对网络/超时、429 与 5xx 退避重试。"""
+    validate_safe_url(url)
     last_exc: Exception | None = None
     for attempt in range(max_retries + 1):
         try:

@@ -7,18 +7,21 @@ import logging
 import os
 import re
 import time
-import uuid
 from collections.abc import Callable, Sequence
-from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol
-from urllib.parse import urlsplit
+from typing import Any
 
 import httpx
 
 from aimorning.collect import probe_enrich_candidate
 from aimorning.config_schema import LLMConfig, WriteGuardrailsConfig, load_app_config
 from aimorning.http import create_http_client
+from aimorning.llm_router import (
+    LLMCallResult,
+    LLMClient,
+    LLMRouter,
+    ProviderUnavailableError,
+)
 from aimorning.models import Candidate, ScoredItem, Section
 from aimorning.state import atomic_write_json
 
@@ -30,17 +33,6 @@ _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
 
 DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
-
-
-@dataclass(frozen=True)
-class LLMCallResult:
-    content: str
-    model: str
-    finish_reason: str
-    prompt_tokens: int
-    completion_tokens: int
-    latency_ms: int
-    used_response_format: bool = True
 
 
 def resolve_llm_api_key(env: dict[str, str] | None = None) -> str | None:
@@ -59,14 +51,14 @@ def resolve_llm_base_url(
     override: str | None = None,
     env: dict[str, str] | None = None,
 ) -> str:
-    """解析 base_url：CLI --base-url > 环境变量 LLM_BASE_URL > settings.yaml > 默认值。"""
+    """解析首位 Provider base_url：CLI --base-url > 环境变量 LLM_BASE_URL > settings.yaml > 默认值。"""
     if override and override.strip():
         return override.strip()
     source = env if env is not None else os.environ
     env_val = str(source.get("LLM_BASE_URL") or "").strip()
     if env_val:
         return env_val
-    return llm_cfg.base_url.strip() or DEFAULT_BASE_URL
+    return llm_cfg.primary_provider.base_url.strip() or DEFAULT_BASE_URL
 
 
 def resolve_llm_model(
@@ -75,170 +67,14 @@ def resolve_llm_model(
     override: str | None = None,
     env: dict[str, str] | None = None,
 ) -> str:
-    """解析模型 ID：CLI --model > 环境变量 LLM_MODEL > settings.yaml > 默认值。"""
+    """解析首位 Provider 模型 ID：CLI --model > 环境变量 LLM_MODEL > settings.yaml > 默认值。"""
     if override and override.strip():
         return override.strip()
     source = env if env is not None else os.environ
     env_val = str(source.get("LLM_MODEL") or "").strip()
     if env_val:
         return env_val
-    return llm_cfg.model.strip() or DEFAULT_MODEL
-
-
-def is_opencode_base_url(base_url: str) -> bool:
-    """严格按 hostname 判断是否为 opencode.ai 或其子域名（防止路径/仿冒域名误命中）。"""
-    host = (urlsplit(base_url.strip()).hostname or "").lower()
-    return host == "opencode.ai" or host.endswith(".opencode.ai")
-
-
-def build_default_headers(
-    base_url: str,
-    *,
-    session_id: str | None = None,
-) -> dict[str, str]:
-    """为 opencode.ai 网关按单次运行生成稳定会话头 x-opencode-session；其余端点返回空字典。"""
-    if not is_opencode_base_url(base_url):
-        return {}
-    raw_sid = (session_id or "").strip()
-    if raw_sid:
-        sid = raw_sid if raw_sid.startswith("ses_") else f"ses_{raw_sid}"
-    else:
-        sid = f"ses_{uuid.uuid4().hex}"
-    return {"x-opencode-session": sid}
-
-
-def _is_response_format_unsupported_error(exc: Exception) -> bool:
-    """判断异常是否因网关/模型不支持 response_format=json_object 引起（仅对 400/422 触发回退）。"""
-    status = getattr(exc, "status_code", None)
-    if status is not None and status not in (400, 422):
-        return False
-    msg = str(exc).lower()
-    if "response_format" in msg or "json_object" in msg:
-        return True
-    if "json mode" in msg and ("not support" in msg or "unsupported" in msg or "invalid" in msg):
-        return True
-    return False
-
-
-class LLMClient(Protocol):
-    def complete_json(
-        self,
-        *,
-        model: str,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> LLMCallResult: ...
-
-
-class OpenAICompatibleLLMClient:
-    """基于 openai SDK 的通用 OpenAI 兼容 JSON 调用客户端（支持 response_format 自动回退）。"""
-
-    def __init__(
-        self,
-        *,
-        api_key: str,
-        base_url: str = DEFAULT_BASE_URL,
-        timeout_seconds: float = 90.0,
-        max_retries: int = 1,
-        use_response_format: bool = True,
-        session_id: str | None = None,
-        sdk_client: Any = None,
-    ) -> None:
-        self.base_url = base_url
-        self._use_response_format = use_response_format
-        self.default_headers = build_default_headers(base_url, session_id=session_id)
-        if sdk_client is not None:
-            self._client = sdk_client
-        else:
-            from openai import OpenAI
-
-            client_kwargs: dict[str, Any] = {
-                "api_key": api_key,
-                "base_url": base_url,
-                "timeout": timeout_seconds,
-                "max_retries": max_retries,
-            }
-            if self.default_headers:
-                client_kwargs["default_headers"] = self.default_headers
-            self._client = OpenAI(**client_kwargs)
-
-    def _invoke(
-        self,
-        *,
-        model: str,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float,
-        max_tokens: int,
-        with_response_format: bool,
-    ) -> Any:
-        kwargs: dict[str, Any] = {
-            "model": model,
-            "messages": [
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-        }
-        if with_response_format:
-            kwargs["response_format"] = {"type": "json_object"}
-        return self._client.chat.completions.create(**kwargs)
-
-    def complete_json(
-        self,
-        *,
-        model: str,
-        system_prompt: str,
-        user_prompt: str,
-        temperature: float,
-        max_tokens: int,
-    ) -> LLMCallResult:
-        t0 = time.monotonic()
-        used_rf = self._use_response_format
-        try:
-            resp = self._invoke(
-                model=model,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                with_response_format=used_rf,
-            )
-        except Exception as exc:
-            if not (used_rf and _is_response_format_unsupported_error(exc)):
-                raise
-            logger.warning(
-                "网关/模型 (%s @ %s) 不支持 response_format=json_object (%s)，自动回退至纯 Prompt JSON 约束重试",
-                model,
-                self.base_url,
-                exc,
-            )
-            self._use_response_format = False
-            used_rf = False
-            resp = self._invoke(
-                model=model,
-                system_prompt=system_prompt,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                max_tokens=max_tokens,
-                with_response_format=False,
-            )
-
-        latency_ms = int((time.monotonic() - t0) * 1000)
-        choice = resp.choices[0]
-        usage = resp.usage
-        return LLMCallResult(
-            content=choice.message.content or "",
-            model=str(getattr(resp, "model", model) or model),
-            finish_reason=str(choice.finish_reason or "unknown"),
-            prompt_tokens=int(getattr(usage, "prompt_tokens", 0) or 0),
-            completion_tokens=int(getattr(usage, "completion_tokens", 0) or 0),
-            latency_ms=latency_ms,
-            used_response_format=used_rf,
-        )
+    return llm_cfg.primary_provider.model.strip() or DEFAULT_MODEL
 
 
 def load_prompt(name: str) -> str:
@@ -784,11 +620,11 @@ def run_llm_probe(
         if not api_key:
             logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY），无法调用 LLM API")
             return 1, {}
-        client = OpenAICompatibleLLMClient(
-            api_key=api_key,
-            base_url=base_url,
-            timeout_seconds=llm_cfg.timeout_seconds,
-            max_retries=llm_cfg.max_retries,
+        client = LLMRouter.from_llm_config(
+            llm_cfg,
+            base_url_override=base_url_override,
+            model_override=model_override,
+            sleep_fn=sleep_fn,
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)

@@ -19,11 +19,9 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
-from aimorning.config_schema import LLMConfig
+from aimorning.config_schema import LLMConfig, LLMProviderConfig
 from aimorning.llm import (
     LLMCallResult,
-    OpenAICompatibleLLMClient,
-    build_default_headers,
     extract_json_object,
     parse_score_response,
     parse_write_response,
@@ -120,7 +118,15 @@ class TestLLMProbe(unittest.TestCase):
         self.assertIsNone(resolve_llm_api_key({}))
 
         # 2. base_url: CLI override > LLM_BASE_URL > settings.yaml > default
-        cfg = LLMConfig(base_url="https://opencode.ai/zen/go/v1", model="deepseek-v4.1-flash")
+        cfg = LLMConfig(
+            providers=[
+                LLMProviderConfig(
+                    name="opencode_go",
+                    base_url="https://opencode.ai/zen/go/v1",
+                    model="deepseek-v4.1-flash",
+                )
+            ]
+        )
         self.assertEqual(
             resolve_llm_base_url(
                 cfg,
@@ -142,109 +148,6 @@ class TestLLMProbe(unittest.TestCase):
         )
         self.assertEqual(resolve_llm_model(cfg, env={"LLM_MODEL": "m-env"}), "m-env")
         self.assertEqual(resolve_llm_model(cfg, env={}), "deepseek-v4.1-flash")
-
-    def test_opencode_session_header_injection_and_scope(self) -> None:
-        # 1. opencode.ai 端点自动注入 x-opencode-session: ses_<unique>，同实例稳定、跨实例不同
-        c1 = OpenAICompatibleLLMClient(
-            api_key="test-key",
-            base_url="https://opencode.ai/zen/go/v1",
-        )
-        c2 = OpenAICompatibleLLMClient(
-            api_key="test-key",
-            base_url="https://opencode.ai/zen/go/v1",
-        )
-        sid1 = c1.default_headers.get("x-opencode-session", "")
-        sid2 = c2.default_headers.get("x-opencode-session", "")
-        self.assertTrue(sid1.startswith("ses_") and len(sid1) > 10)
-        self.assertTrue(sid2.startswith("ses_") and len(sid2) > 10)
-        self.assertNotEqual(sid1, sid2)
-        # 真实 OpenAI SDK 客户端 default_headers 已注入该稳定会话头
-        self.assertEqual(c1._client.default_headers.get("x-opencode-session"), sid1)
-        self.assertEqual(c1._client.default_headers.get("x-opencode-session"), sid1)
-
-        # 子域名也支持
-        sub_headers = build_default_headers("https://api.opencode.ai/v1")
-        self.assertTrue(sub_headers.get("x-opencode-session", "").startswith("ses_"))
-
-        # 2. 非 opencode.ai 端点及仿冒域名绝不注入该头
-        for other_url in (
-            "https://api.deepseek.com",
-            "https://api.openai.com/v1",
-            "https://evil-opencode.ai/v1",
-            "https://example.com/opencode.ai/v1",
-        ):
-            self.assertEqual(build_default_headers(other_url), {})
-            other_client = OpenAICompatibleLLMClient(api_key="test-key", base_url=other_url)
-            self.assertEqual(other_client.default_headers, {})
-            self.assertNotIn("x-opencode-session", other_client._client.default_headers)
-
-    def test_openai_client_response_format_fallback_and_sticky_disable(self) -> None:
-        from types import SimpleNamespace
-
-        class _BadRequestError(Exception):
-            def __init__(self, msg: str, status_code: int = 400) -> None:
-                super().__init__(msg)
-                self.status_code = status_code
-
-        recorded_kwargs: list[dict[str, Any]] = []
-
-        def _fake_create(**kwargs: Any) -> Any:
-            recorded_kwargs.append(kwargs)
-            if "response_format" in kwargs:
-                raise _BadRequestError("Invalid parameter: response_format json_object is not supported", 400)
-            return SimpleNamespace(
-                model=kwargs["model"],
-                choices=[SimpleNamespace(message=SimpleNamespace(content='{"ok": true}'), finish_reason="stop")],
-                usage=SimpleNamespace(prompt_tokens=100, completion_tokens=20),
-            )
-
-        fake_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_fake_create)))
-        client = OpenAICompatibleLLMClient(
-            api_key="test-key",
-            base_url="https://opencode.ai/zen/go/v1",
-            sdk_client=fake_sdk,
-        )
-
-        # 第一次调用先带 response_format 失败后自动去掉重试成功
-        r1 = client.complete_json(
-            model="deepseek-v4.1-flash",
-            system_prompt="sys",
-            user_prompt="user",
-            temperature=0.1,
-            max_tokens=128,
-        )
-        self.assertFalse(r1.used_response_format)
-        self.assertEqual(r1.content, '{"ok": true}')
-        self.assertEqual(len(recorded_kwargs), 2)
-        self.assertIn("response_format", recorded_kwargs[0])
-        self.assertNotIn("response_format", recorded_kwargs[1])
-
-        # 第二次调用应记住网关不支持，直接省略 response_format（不再浪费一次 400 请求）
-        r2 = client.complete_json(
-            model="deepseek-v4.1-flash",
-            system_prompt="sys",
-            user_prompt="user2",
-            temperature=0.1,
-            max_tokens=128,
-        )
-        self.assertFalse(r2.used_response_format)
-        self.assertEqual(len(recorded_kwargs), 3)
-        self.assertNotIn("response_format", recorded_kwargs[2])
-
-        # 非 response_format 引起的 401 鉴权错误不得吞掉，必须直接抛出
-        def _auth_fail(**_kwargs: Any) -> Any:
-            raise _BadRequestError("Unauthorized: invalid api key", 401)
-
-        auth_sdk = SimpleNamespace(chat=SimpleNamespace(completions=SimpleNamespace(create=_auth_fail)))
-        auth_client = OpenAICompatibleLLMClient(api_key="bad", sdk_client=auth_sdk)
-        with self.assertRaises(_BadRequestError):
-            auth_client.complete_json(
-                model="deepseek-v4.1-flash",
-                system_prompt="sys",
-                user_prompt="user",
-                temperature=0.1,
-                max_tokens=128,
-            )
 
     def test_extract_json_fenced_and_truncated_bad_sample(self) -> None:
         fenced = '```json\n{"items": [{"id": "a#1"}]}\n```'

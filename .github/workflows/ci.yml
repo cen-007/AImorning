@@ -17,10 +17,10 @@ jobs:
     timeout-minutes: 5
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v6
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
 
       - name: Set up Python 3.12
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
         with:
           python-version: '3.12'
           cache: 'pip'
@@ -72,7 +72,10 @@ jobs:
           patterns = [
               re.compile(r"sk-[A-Za-z0-9]{20,}"),
               re.compile(r"github_pat_[A-Za-z0-9_]{20,}"),
+              re.compile(r"gh[po]_[A-Za-z0-9]{20,}"),
               re.compile(r"re_[A-Za-z0-9]{20,}"),
+              re.compile(r"Bearer\s+[A-Za-z0-9._-]{24,}"),
+              re.compile(r"PUSHPLUS_TOKEN\s*=\s*[A-Za-z0-9]{16,}"),
           ]
           for path in Path(".").rglob("*"):
               if not path.is_file() or any(p in path.parts for p in (".git", ".venv", "__pycache__", "tests")):
