@@ -2,7 +2,12 @@ name: AImorning CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - 'feat/**'
+      - 'fix/**'
+      - 'ui/**'
+      - 'chore/**'
   pull_request:
     branches: [main]
 

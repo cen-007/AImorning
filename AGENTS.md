@@ -19,8 +19,10 @@
 
 ## 分支开发规范
 
-1. **保护 `main` 主干**：禁止直接在 `main` 上做日常功能/版面开发；`main` 仅作为稳定发布基线及 `daily.yml` 自动提交 `archive/`、`events/`、`state/` 的目标分支。
-2. **特性分支命名**：所有改动必须先同步最新 `origin/main` 后切独立分支开发，统一命名：`feat/<主题>`、`fix/<问题>`、`ui/<版面>`、`chore/<维护>`。
-3. **PR + CI 门禁合入**：合入 `main` 前须先对齐最新 `main`（消化 `github-actions[bot]` 的每日归档提交），并通过 `AImorning CI`（YAML、`compileall`、`pytest` 含架构守卫与密钥扫描）全绿后再合入。
-4. **干净主干打 Tag**：里程碑版本仅在工作区干净且 CI 全绿的 `main` 上打语义化 Tag（如 `v1.0.0-mvp`、`v1.0.0`），禁止在未合并分支或脏工作区打正式版本。
-5. **避免与日常归档冲突**：开发分支严禁提交 `out/`、`site/`，且不得手动修改 `events/`、`state/`（由 `daily.yml` 在 `main` 独占维护）。
+1. **保护 `main` 主干（GitHub Flow，不建长期 `dev` 总线）**：禁止直接在 `main` 上做日常功能/版面开发，也不维护长期 `dev` 总线；`main` 仅作为稳定发布基线及 `daily.yml` 自动提交 `archive/`、`events/`、`state/` 的目标分支。
+2. **短期特性分支命名**：所有改动必须先同步最新 `origin/main` 后切短期独立分支，完成一个垂直切片即合入并删除，统一命名：`feat/<主题>`、`fix/<问题>`、`ui/<版面>`、`chore/<维护>`。
+3. **单 CI 调度会话收口 Git 写操作**：所有分支切换、同步、CI 验货、提交、推送、合入、打 Tag 与分支清理统一由 **CI / 版本控制会话** 执行；业务/前端开发会话只专注改代码与跑本地测试，**严禁在共享工作区内自行执行 `git checkout`/`commit`/`push`**，避免单目录多会话互相踩脚。
+4. **多会话并行必须 `git worktree` 隔离**：如确需前后端多会话同时编码，由 CI 调度会话通过 `git worktree` 分配独立物理目录与独立分支，完成后统一跑 CI、按顺序合入 `main` 并回收 worktree。
+5. **对齐最新 `main` + CI 全绿合入**：推送特性分支即自动触发 `AImorning CI`（YAML、`compileall`、`pytest` 含架构守卫与密钥扫描）；合入 `main` 前须先对齐最新 `origin/main`（消化 `github-actions[bot]` 每日归档）并确保 CI 全绿。
+6. **干净主干打 Tag**：里程碑版本仅在工作区干净且 CI 全绿的 `main` 上打语义化 Tag（如 `v1.0.0-mvp`、`v1.0.0`），禁止在未合并分支或脏工作区打正式版本。
+7. **避免与日常归档冲突**：开发分支严禁提交 `out/`、`site/`，且不得手动修改 `events/`、`state/`（由 `daily.yml` 在 `main` 独占维护）。
