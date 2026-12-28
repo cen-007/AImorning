@@ -49,6 +49,9 @@ DEPRECATED_V1_TOP_LEVEL_KEYS: frozenset[str] = frozenset(
 
 _ENV_VAR_RE = re.compile(r"\$\{([A-Za-z_][A-Za-z0-9_]*)\}")
 
+# 运行时由 LLMRouter 动态填充的模板占位符（非系统环境变量，expand_env_vars 不判缺失）
+RUNTIME_PLACEHOLDERS: frozenset[str] = frozenset({"RUN_SESSION_ID"})
+
 _ZH_LOCALE_ALIASES: frozenset[str] = frozenset(
     {"zh", "zh-cn", "zh_cn", "zh-hans", "zh_hans", "zh-hans-cn", "zh_hans_cn"}
 )
@@ -134,6 +137,8 @@ def expand_env_vars(
         if isinstance(node, str) and _ENV_VAR_RE.search(node):
             def _replace(match: re.Match[str]) -> str:
                 var_name = match.group(1)
+                if var_name in RUNTIME_PLACEHOLDERS:
+                    return match.group(0)
                 val = str(source.get(var_name) or "").strip()
                 if not val:
                     missing.add(var_name)
@@ -220,10 +225,41 @@ class CollectionConfig(_StrictModel):
     enrich: EnrichConfig = Field(default_factory=EnrichConfig)
 
 
+class LLMProviderConfig(_StrictModel):
+    name: str = Field(min_length=1)
+    base_url: str = Field(min_length=1)
+    model: str = Field(min_length=1)
+    api_key_env: str = Field(default="LLM_API_KEY", min_length=1)
+    fallback_api_key_envs: tuple[str, ...] = ()
+    headers: dict[str, str] = Field(default_factory=dict)
+    supports_json_object: Literal["auto", "true", "false"] = "auto"
+    timeout_seconds: float = Field(default=90.0, gt=0, le=600)
+
+    @field_validator("supports_json_object", mode="before")
+    @classmethod
+    def _norm_supports_json(cls, v: Any) -> str:
+        if isinstance(v, bool):
+            return "true" if v else "false"
+        return str(v).strip().lower()
+
+
+def _default_providers() -> list[LLMProviderConfig]:
+    return [
+        LLMProviderConfig(
+            name="opencode_go",
+            base_url="https://opencode.ai/zen/go/v1",
+            model="deepseek-v4.1-flash",
+            api_key_env="LLM_API_KEY",
+            fallback_api_key_envs=("DEEPSEEK_API_KEY",),
+            headers={"x-opencode-session": "${RUN_SESSION_ID}"},
+            supports_json_object="auto",
+            timeout_seconds=90.0,
+        )
+    ]
+
+
 class LLMConfig(_StrictModel):
-    provider: str = Field(default="openai_compatible", min_length=1)
-    base_url: str = Field(default="https://opencode.ai/zen/go/v1", min_length=1)
-    model: str = Field(default="deepseek-v4.1-flash", min_length=1)
+    providers: list[LLMProviderConfig] = Field(default_factory=_default_providers, min_length=1)
     critic_enabled: bool = False
     critic_model: str = Field(default="deepseek-v4.1-flash", min_length=1)
     max_candidates: int = Field(default=70, ge=5, le=300)
@@ -232,8 +268,19 @@ class LLMConfig(_StrictModel):
     temperature_score: float = Field(default=0.1, ge=0.0, le=2.0)
     temperature_write: float = Field(default=0.3, ge=0.0, le=2.0)
     temperature_critic: float = Field(default=0.1, ge=0.0, le=2.0)
-    timeout_seconds: float = Field(default=90.0, gt=0, le=600)
-    max_retries: int = Field(default=1, ge=0, le=5)
+    circuit_breaker_threshold: int = Field(default=2, ge=1, le=5)
+    max_retries_per_provider: int = Field(default=1, ge=0, le=2)
+
+    @model_validator(mode="after")
+    def _check_unique_provider_names(self) -> LLMConfig:
+        names = [p.name for p in self.providers]
+        if len(names) != len(set(names)):
+            raise ValueError(f"processing.llm.providers 存在重复名称: {names}")
+        return self
+
+    @property
+    def primary_provider(self) -> LLMProviderConfig:
+        return self.providers[0]
 
 
 class DedupeConfig(_StrictModel):
@@ -521,8 +568,13 @@ def _check_runtime_credentials(
     def _has(key: str) -> bool:
         return bool(str(env.get(key) or "").strip())
 
-    if not (_has("LLM_API_KEY") or _has("DEEPSEEK_API_KEY")):
-        missing.append("LLM_API_KEY")
+    has_any_llm_key = any(
+        _has(key)
+        for p in app_cfg.processing.llm.providers
+        for key in (p.api_key_env, *p.fallback_api_key_envs)
+    )
+    if not has_any_llm_key:
+        missing.append(app_cfg.processing.llm.primary_provider.api_key_env)
 
     provider = str(env.get("EMAIL_PROVIDER") or app_cfg.digest.deliver.email_provider).strip().lower()
     if provider == "qq_smtp":

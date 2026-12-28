@@ -61,9 +61,18 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
         },
         "processing": {
             "llm": {
-                "provider": "openai_compatible",
-                "base_url": "https://opencode.ai/zen/go/v1",
-                "model": "deepseek-v4.1-flash",
+                "providers": [
+                    {
+                        "name": "opencode_go",
+                        "base_url": "https://opencode.ai/zen/go/v1",
+                        "model": "deepseek-v4.1-flash",
+                        "api_key_env": "LLM_API_KEY",
+                        "fallback_api_key_envs": ["DEEPSEEK_API_KEY"],
+                        "headers": {"x-opencode-session": "${RUN_SESSION_ID}"},
+                        "supports_json_object": "auto",
+                        "timeout_seconds": 90,
+                    }
+                ],
                 "critic_enabled": False,
                 "critic_model": "deepseek-v4.1-flash",
                 "max_candidates": 70,
@@ -72,8 +81,8 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
                 "temperature_score": 0.1,
                 "temperature_write": 0.3,
                 "temperature_critic": 0.1,
-                "timeout_seconds": 90,
-                "max_retries": 1,
+                "circuit_breaker_threshold": 2,
+                "max_retries_per_provider": 1,
             },
             "dedupe": {
                 "title_similarity": 0.88,

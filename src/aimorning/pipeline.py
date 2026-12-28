@@ -162,11 +162,11 @@ def _run_generate_stage(
     from aimorning.enrich import enrich_selected_items
     from aimorning.filter import prefilter_and_dedupe
     from aimorning.llm import (
-        OpenAICompatibleLLMClient,
         resolve_llm_api_key,
         resolve_llm_base_url,
         resolve_llm_model,
     )
+    from aimorning.llm_router import LLMRouter
     from aimorning.rank import score_candidates, select_items
     from aimorning.render import render_dry_run_outputs, render_markdown
     from aimorning.summarize import summarize_report
@@ -268,21 +268,15 @@ def _run_generate_stage(
             )
         return EXIT_GENERATION_FAILED
 
-    # 3. 构造或注入 LLM 客户端
+    # 3. 构造或注入多 Provider LLMRouter
     client = llm_client
     model = resolve_llm_model(llm_cfg)
     base_url = resolve_llm_base_url(llm_cfg)
     if client is None:
-        api_key = resolve_llm_api_key()
-        if not api_key:
+        if not resolve_llm_api_key():
             logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY）")
             return EXIT_ERROR
-        client = OpenAICompatibleLLMClient(
-            api_key=api_key,
-            base_url=base_url,
-            timeout_seconds=llm_cfg.timeout_seconds,
-            max_retries=llm_cfg.max_retries,
-        )
+        client = LLMRouter.from_llm_config(llm_cfg, sleep_fn=sleep_fn)
 
     # 4. Pass 0 全局打分与配额选品
     scored, score_stats = score_candidates(
