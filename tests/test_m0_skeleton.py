@@ -99,6 +99,7 @@ class TestM0Skeleton(unittest.TestCase):
         self.assertEqual(proc.returncode, 0, msg=proc.stderr)
         self.assertIn("rebuild-state", proc.stdout)
         self.assertIn("trace", proc.stdout)
+        self.assertIn("validate-config", proc.stdout)
 
         proc_run = subprocess.run(
             [sys.executable, "-m", "aimorning", "run", "--stage", "render", "--dry-run"],

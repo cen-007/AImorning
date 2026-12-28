@@ -22,26 +22,29 @@ def _default_templates_dir() -> Path:
     return Path(__file__).resolve().parents[2] / "templates"
 
 
-def render_markdown(report: DigestReport) -> str:
-    """将 DigestReport 渲染为标准存档/预览 Markdown。"""
+def render_markdown(report: DigestReport, *, locale: str = "zh-CN") -> str:
+    """将 DigestReport 渲染为标准存档/预览 Markdown（由 digest.locale 锁死固定文案）。"""
+    from aimorning.config_schema import get_locale_labels
+
+    labels = get_locale_labels(locale)
     lines = [
         f"# AImorning · {report.date}",
         "",
         f"> 共 {report.total_items} 条 · 一手/分析占比 {report.first_hand_ratio * 100:.0f}%"
-        + (f" · [网页版存档]({report.page_url})" if report.page_url else ""),
+        + (f" · [{labels.web_archive_label}]({report.page_url})" if report.page_url else ""),
         "",
     ]
 
     if report.brief:
-        lines.append("> **今日速览**")
+        lines.append(f"> **{labels.brief_title}**")
         for item_line in report.brief:
             lines.append(f"> - {item_line}")
         lines.append("")
 
     for section_title, items in (
-        ("AI", report.ai_items),
-        ("科技创新", report.tech_items),
-        ("GitHub", report.github_items),
+        (labels.section_ai, report.ai_items),
+        (labels.section_tech, report.tech_items),
+        (labels.section_github, report.github_items),
     ):
         if not items:
             continue
@@ -50,7 +53,7 @@ def render_markdown(report: DigestReport) -> str:
         for item in items:
             meta_parts = [f"`{item.source_type}`"]
             if item.is_supplement:
-                meta_parts.append("`补位`")
+                meta_parts.append(f"`{labels.supplement_badge}`")
             meta_parts.append(f"来源：{item.source_name}")
             meta_parts.append(item.published_at_display)
             lines.extend(
@@ -60,15 +63,15 @@ def render_markdown(report: DigestReport) -> str:
                     "",
                     item.summary,
                     "",
-                    f"**为什么值得看：** {item.why}",
+                    f"**{labels.why_label}** {item.why}",
                     "",
-                    f"[原文]({item.canonical_url})",
+                    f"[{labels.original_link_label}]({item.canonical_url})",
                     "",
                 ]
             )
 
     if report.trend_text:
-        lines.extend(["## 趋势观察", "", report.trend_text, ""])
+        lines.extend([f"## {labels.trend_title}", "", report.trend_text, ""])
 
     if report.health:
         h = report.health
@@ -113,6 +116,7 @@ def render_dry_run_outputs(
     out_dir: Path,
     *,
     run_meta: dict[str, Any],
+    locale: str = "zh-CN",
     templates_dir: Path | None = None,
     max_bytes: int = 102400,
 ) -> dict[str, Path]:
@@ -122,7 +126,7 @@ def render_dry_run_outputs(
     html_path = out_dir / f"{report.date}.html"
     run_path = out_dir / f"run-{report.date}.json"
 
-    md_text = render_markdown(report)
+    md_text = render_markdown(report, locale=locale)
     html_text = render_email_html(report, templates_dir=templates_dir, max_bytes=max_bytes)
 
     md_path.write_text(md_text, encoding="utf-8")

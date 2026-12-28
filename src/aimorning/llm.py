@@ -16,7 +16,8 @@ from urllib.parse import urlsplit
 
 import httpx
 
-from aimorning.collect import load_yaml_mapping, probe_enrich_candidate
+from aimorning.collect import probe_enrich_candidate
+from aimorning.config_schema import LLMConfig, WriteGuardrailsConfig, load_app_config
 from aimorning.http import create_http_client
 from aimorning.models import Candidate, ScoredItem, Section
 from aimorning.state import atomic_write_json
@@ -53,7 +54,7 @@ def resolve_llm_api_key(env: dict[str, str] | None = None) -> str | None:
 
 
 def resolve_llm_base_url(
-    llm_cfg: dict[str, Any],
+    llm_cfg: LLMConfig,
     *,
     override: str | None = None,
     env: dict[str, str] | None = None,
@@ -65,12 +66,11 @@ def resolve_llm_base_url(
     env_val = str(source.get("LLM_BASE_URL") or "").strip()
     if env_val:
         return env_val
-    cfg_val = str(llm_cfg.get("base_url") or "").strip()
-    return cfg_val or DEFAULT_BASE_URL
+    return llm_cfg.base_url.strip() or DEFAULT_BASE_URL
 
 
 def resolve_llm_model(
-    llm_cfg: dict[str, Any],
+    llm_cfg: LLMConfig,
     *,
     override: str | None = None,
     env: dict[str, str] | None = None,
@@ -82,8 +82,7 @@ def resolve_llm_model(
     env_val = str(source.get("LLM_MODEL") or "").strip()
     if env_val:
         return env_val
-    cfg_val = str(llm_cfg.get("model") or "").strip()
-    return cfg_val or DEFAULT_MODEL
+    return llm_cfg.model.strip() or DEFAULT_MODEL
 
 
 def is_opencode_base_url(base_url: str) -> bool:
@@ -524,7 +523,7 @@ def _run_write_single(
     selected: Sequence[ScoredItem],
     temperature: float,
     max_tokens: int,
-    guardrails: dict[str, Any],
+    guardrails: WriteGuardrailsConfig,
 ) -> dict[str, Any]:
     brief_ids = [s.candidate.id for s in selected[:3]]
     user_prompt = build_write_user_prompt(selected, brief_ids=brief_ids, include_trend=True)
@@ -540,9 +539,9 @@ def _run_write_single(
         result, stats = parse_write_response(
             parsed_json,
             [s.candidate.id for s in selected],
-            summary_min_chars=int(guardrails.get("summary_min_chars", 40)),
-            summary_max_chars=int(guardrails.get("summary_max_chars", 180)),
-            why_max_chars=int(guardrails.get("why_max_chars", 65)),
+            summary_min_chars=guardrails.summary_min_chars,
+            summary_max_chars=guardrails.summary_max_chars,
+            why_max_chars=guardrails.why_max_chars,
         )
         return {
             "mode": "single",
@@ -578,7 +577,7 @@ def _run_write_by_section(
     write_prompt: str,
     selected: Sequence[ScoredItem],
     temperature: float,
-    guardrails: dict[str, Any],
+    guardrails: WriteGuardrailsConfig,
 ) -> dict[str, Any]:
     grouped: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
     for s in selected:
@@ -598,7 +597,7 @@ def _run_write_by_section(
         if not bucket:
             continue
         calls += 1
-        user_prompt = _build_write_user_prompt(
+        user_prompt = build_write_user_prompt(
             bucket,
             brief_ids=[bucket[0].candidate.id],
             include_trend=False,
@@ -619,9 +618,9 @@ def _run_write_by_section(
             sec_res, _ = parse_write_response(
                 parsed_json,
                 [s.candidate.id for s in bucket],
-                summary_min_chars=int(guardrails.get("summary_min_chars", 40)),
-                summary_max_chars=int(guardrails.get("summary_max_chars", 180)),
-                why_max_chars=int(guardrails.get("why_max_chars", 65)),
+                summary_min_chars=guardrails.summary_min_chars,
+                summary_max_chars=guardrails.summary_max_chars,
+                why_max_chars=guardrails.why_max_chars,
             )
             merged_items.extend(sec_res["items"])
             merged_brief.extend(sec_res["brief"])
@@ -632,9 +631,9 @@ def _run_write_by_section(
     final_res, stats = parse_write_response(
         merged_raw,
         [s.candidate.id for s in selected],
-        summary_min_chars=int(guardrails.get("summary_min_chars", 40)),
-        summary_max_chars=int(guardrails.get("summary_max_chars", 180)),
-        why_max_chars=int(guardrails.get("why_max_chars", 65)),
+        summary_min_chars=guardrails.summary_min_chars,
+        summary_max_chars=guardrails.summary_max_chars,
+        why_max_chars=guardrails.why_max_chars,
     )
     return {
         "mode": "by_section",
@@ -756,18 +755,18 @@ def run_llm_probe(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[int, dict[str, Any]]:
     """执行探针 B：基于真实候选实测 OpenAI 兼容 LLM 打分与写作（零副作用，仅输出到 out/）。"""
-    settings = load_yaml_mapping(config_dir / "settings.yaml")
-    llm_cfg = settings.get("llm", {})
-    enrich_cfg = settings.get("enrich", {})
-    guardrails = settings.get("write_guardrails", {})
+    settings = load_app_config(config_dir / "settings.yaml")
+    llm_cfg = settings.processing.llm
+    enrich_cfg = settings.collection.enrich
+    guardrails = settings.processing.write_guardrails
 
     base_url = resolve_llm_base_url(llm_cfg, override=base_url_override)
     model = resolve_llm_model(llm_cfg, override=model_override)
-    max_candidates = int(llm_cfg.get("max_candidates", 70))
-    max_tokens_score = int(llm_cfg.get("max_tokens_score", 16384))
-    max_tokens_write = int(llm_cfg.get("max_tokens_write", 16384))
-    temp_score = float(llm_cfg.get("temperature_score", 0.1))
-    temp_write = float(llm_cfg.get("temperature_write", 0.3))
+    max_candidates = llm_cfg.max_candidates
+    max_tokens_score = llm_cfg.max_tokens_score
+    max_tokens_write = llm_cfg.max_tokens_write
+    temp_score = llm_cfg.temperature_score
+    temp_write = llm_cfg.temperature_write
 
     cand_path = candidates_file or (out_dir / f"candidates-{target_date}.json")
     if not cand_path.is_file():
@@ -788,8 +787,8 @@ def run_llm_probe(
         client = OpenAICompatibleLLMClient(
             api_key=api_key,
             base_url=base_url,
-            timeout_seconds=float(llm_cfg.get("timeout_seconds", 90)),
-            max_retries=int(llm_cfg.get("max_retries", 1)),
+            timeout_seconds=llm_cfg.timeout_seconds,
+            max_retries=llm_cfg.max_retries,
         )
 
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -859,8 +858,8 @@ def run_llm_probe(
     # Step 2: 为选中的 Top N 补全真实正文/README（失败自动降级回 description）
     selected = _pick_probe_write_subset(scored, top_n=max(1, write_top_n))
     github_token = os.environ.get("GITHUB_TOKEN") or None
-    enrich_max_chars = int(enrich_cfg.get("max_chars", 3000))
-    enrich_timeout = float(enrich_cfg.get("timeout_seconds", 10))
+    enrich_max_chars = enrich_cfg.max_chars
+    enrich_timeout = enrich_cfg.timeout_seconds
     with create_http_client(read_timeout=enrich_timeout, transport=http_transport) as http_client:
         for s in selected:
             if s.candidate.full_text:

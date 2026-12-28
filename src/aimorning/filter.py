@@ -9,6 +9,7 @@ from difflib import SequenceMatcher
 from typing import Any
 
 from aimorning.adapters import parse_timestamp
+from aimorning.config_schema import AppConfig
 from aimorning.models import Candidate
 from aimorning.normalize import normalize_title
 
@@ -118,7 +119,7 @@ def prefilter_and_dedupe(
     candidates: Sequence[Candidate],
     *,
     now: datetime,
-    settings: dict[str, Any],
+    settings: AppConfig,
     seen_entries: Sequence[dict[str, Any]] = (),
     exclude_seen_date: str | None = None,
 ) -> tuple[list[Candidate], dict[str, int]]:
@@ -127,17 +128,17 @@ def prefilter_and_dedupe(
     当提供 exclude_seen_date（如当日重跑或 --force）时，自动忽略该日期自身的 seen 记录，
     避免当日刚生成的条目在同日重跑时被误杀。
     """
-    windows_cfg = settings.get("windows", {})
-    select_cfg = settings.get("select", {})
-    dedupe_cfg = settings.get("dedupe", {})
-    llm_cfg = settings.get("llm", {})
+    windows_cfg = settings.collection.windows
+    select_cfg = settings.processing.select
+    dedupe_cfg = settings.processing.dedupe
+    llm_cfg = settings.processing.llm
 
-    primary_hours = int(windows_cfg.get("primary_hours", 24))
-    supplement_hours = int(windows_cfg.get("supplement_hours", 48))
-    supplement_tiers = set(select_cfg.get("supplement_tiers", ["T2", "T3"]))
-    title_sim = float(dedupe_cfg.get("title_similarity", 0.88))
-    token_jacc = float(dedupe_cfg.get("token_jaccard", 0.75))
-    max_candidates = int(llm_cfg.get("max_candidates", 70))
+    primary_hours = windows_cfg.primary_hours
+    supplement_hours = windows_cfg.supplement_hours
+    supplement_tiers = set(select_cfg.supplement_tiers)
+    title_sim = dedupe_cfg.title_similarity
+    token_jacc = dedupe_cfg.token_jaccard
+    max_candidates = llm_cfg.max_candidates
 
     primary_cutoff = now - timedelta(hours=primary_hours)
     supplement_cutoff = now - timedelta(hours=supplement_hours)

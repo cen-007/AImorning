@@ -14,7 +14,6 @@ from pathlib import Path
 from typing import Any
 
 import httpx
-import yaml
 
 from aimorning.adapters import (
     AdapterResult,
@@ -25,10 +24,16 @@ from aimorning.adapters import (
     fetch_rss,
     parse_timestamp,
 )
+from aimorning.config_schema import (
+    AppConfig,
+    SourceConfig,
+    load_app_config,
+    load_sources_config,
+)
 from aimorning.event_store import append_event
 from aimorning.http import create_http_client, get_with_retry
 from aimorning.models import Candidate, SourceChecked
-from aimorning.normalize import DEFAULT_TRACKING_PARAMS, now_shanghai
+from aimorning.normalize import now_shanghai
 from aimorning.state import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -83,11 +88,10 @@ class SourceProbeResult:
     enrich_samples: list[dict[str, Any]] = field(default_factory=list)
 
 
-def load_yaml_mapping(path: Path) -> dict[str, Any]:
-    data = yaml.safe_load(path.read_text(encoding="utf-8"))
-    if not isinstance(data, dict):
-        raise ValueError(f"{path} must contain a YAML mapping")
-    return data
+def _source_as_dict(source: SourceConfig | dict[str, Any]) -> dict[str, Any]:
+    if isinstance(source, SourceConfig):
+        return source.model_dump()
+    return dict(source)
 
 
 def _extract_web_text(html_text: str) -> str | None:
@@ -231,9 +235,9 @@ def probe_enrich_candidate(
 
 
 def fetch_single_source(
-    source: dict[str, Any],
+    source: SourceConfig | dict[str, Any],
     *,
-    settings: dict[str, Any],
+    settings: AppConfig,
     target_date: str,
     now: datetime,
     transport: httpx.BaseTransport | None = None,
@@ -243,19 +247,20 @@ def fetch_single_source(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> SourceProbeResult:
     """抓取单个信源并返回结构化探测结果（异常隔离，不向上抛出）。"""
-    collect_cfg = settings.get("collect", {})
-    windows_cfg = settings.get("windows", {})
-    signals_cfg = settings.get("signals", {})
-    enrich_cfg = settings.get("enrich", {})
-    dedupe_cfg = settings.get("dedupe", {})
+    src_dict = _source_as_dict(source)
+    fetch_cfg = settings.collection.fetch
+    windows_cfg = settings.collection.windows
+    signals_cfg = settings.collection.signals
+    enrich_cfg = settings.collection.enrich
+    dedupe_cfg = settings.processing.dedupe
 
-    read_timeout = float(collect_cfg.get("per_source_timeout_seconds", 15))
-    description_max_chars = int(collect_cfg.get("description_max_chars", 400))
-    window_hours = int(windows_cfg.get("supplement_hours", 48))
-    enrich_max_chars = int(enrich_cfg.get("max_chars", 3000))
-    tracking_params = frozenset(dedupe_cfg.get("tracking_params", DEFAULT_TRACKING_PARAMS))
+    read_timeout = fetch_cfg.per_source_timeout_seconds
+    description_max_chars = fetch_cfg.description_max_chars
+    window_hours = windows_cfg.supplement_hours
+    enrich_max_chars = enrich_cfg.max_chars
+    tracking_params = frozenset(dedupe_cfg.tracking_params)
 
-    adapter = str(source.get("adapter", "rss"))
+    adapter = str(src_dict.get("adapter", "rss"))
     t0 = time.monotonic()
 
     try:
@@ -263,7 +268,7 @@ def fetch_single_source(
             if adapter == "rss":
                 result: AdapterResult = fetch_rss(
                     client,
-                    source,
+                    src_dict,
                     now=now,
                     window_hours=window_hours,
                     description_max_chars=description_max_chars,
@@ -273,11 +278,11 @@ def fetch_single_source(
             elif adapter == "hn_algolia":
                 result = fetch_hn_algolia(
                     client,
-                    source,
+                    src_dict,
                     now=now,
                     window_hours=window_hours,
-                    hn_top_n=int(signals_cfg.get("hn_top_n", 30)),
-                    hn_min_points=int(signals_cfg.get("hn_min_points", 100)),
+                    hn_top_n=signals_cfg.hn_top_n,
+                    hn_min_points=signals_cfg.hn_min_points,
                     description_max_chars=description_max_chars,
                     enrich_max_chars=enrich_max_chars,
                     tracking_params=tracking_params,
@@ -286,10 +291,10 @@ def fetch_single_source(
             elif adapter == "hf_daily_papers":
                 result = fetch_hf_daily_papers(
                     client,
-                    source,
+                    src_dict,
                     now=now,
                     target_date=target_date,
-                    hf_daily_top_n=int(signals_cfg.get("hf_daily_top_n", 20)),
+                    hf_daily_top_n=signals_cfg.hf_daily_top_n,
                     description_max_chars=description_max_chars,
                     enrich_max_chars=enrich_max_chars,
                     tracking_params=tracking_params,
@@ -298,10 +303,10 @@ def fetch_single_source(
             elif adapter == "github_trending":
                 result = fetch_github_trending(
                     client,
-                    source,
+                    src_dict,
                     now=now,
-                    github_daily_top_n=int(signals_cfg.get("github_daily_top_n", 10)),
-                    github_weekly_top_n=int(signals_cfg.get("github_weekly_top_n", 10)),
+                    github_daily_top_n=signals_cfg.github_daily_top_n,
+                    github_weekly_top_n=signals_cfg.github_weekly_top_n,
                     description_max_chars=description_max_chars,
                     github_token=github_token,
                     tracking_params=tracking_params,
@@ -314,7 +319,7 @@ def fetch_single_source(
             stale = _is_stale(
                 result.newest_item_at,
                 now=now,
-                expected_max_stale_days=source.get("expected_max_stale_days"),
+                expected_max_stale_days=src_dict.get("expected_max_stale_days"),
             )
 
             enrich_samples: list[dict[str, Any]] = []
@@ -332,13 +337,13 @@ def fetch_single_source(
                     )
 
             return SourceProbeResult(
-                source_id=str(source["id"]),
-                source_name=str(source["name"]),
-                batch=source.get("batch"),
-                tier=str(source["tier"]),
-                section=str(source["section"]),
+                source_id=str(src_dict["id"]),
+                source_name=str(src_dict["name"]),
+                batch=src_dict.get("batch"),
+                tier=str(src_dict["tier"]),
+                section=str(src_dict["section"]),
                 adapter=adapter,
-                enabled=bool(source.get("enabled", False)),
+                enabled=bool(src_dict.get("enabled", False)),
                 ok=True,
                 latency_ms=latency_ms,
                 candidates_count=len(result.candidates),
@@ -350,15 +355,15 @@ def fetch_single_source(
             )
     except Exception as exc:
         latency_ms = int((time.monotonic() - t0) * 1000)
-        logger.warning("抓取信源 %s 失败 (%dms): %s", source.get("id"), latency_ms, exc)
+        logger.warning("抓取信源 %s 失败 (%dms): %s", src_dict.get("id"), latency_ms, exc)
         return SourceProbeResult(
-            source_id=str(source["id"]),
-            source_name=str(source["name"]),
-            batch=source.get("batch"),
-            tier=str(source["tier"]),
-            section=str(source["section"]),
+            source_id=str(src_dict["id"]),
+            source_name=str(src_dict["name"]),
+            batch=src_dict.get("batch"),
+            tier=str(src_dict["tier"]),
+            section=str(src_dict["section"]),
             adapter=adapter,
-            enabled=bool(source.get("enabled", False)),
+            enabled=bool(src_dict.get("enabled", False)),
             ok=False,
             latency_ms=latency_ms,
             candidates_count=0,
@@ -431,25 +436,25 @@ def run_collect_probe(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[int, list[SourceProbeResult]]:
     """执行只抓取探针：写 validation.{json,md}、candidates.json 与 out/ 调试事件流。"""
-    settings = load_yaml_mapping(config_dir / "settings.yaml")
-    sources_cfg = load_yaml_mapping(config_dir / "sources.yaml")
-    all_sources = list(sources_cfg.get("sources", []))
+    settings = load_app_config(config_dir / "settings.yaml")
+    sources_cfg = load_sources_config(config_dir / "sources.yaml")
+    all_sources = list(sources_cfg.sources)
 
     selected = [
         s
         for s in all_sources
-        if (source_id is None or str(s.get("id")) == source_id)
-        and (batch is None or s.get("batch") == batch)
+        if (source_id is None or s.id == source_id)
+        and (batch is None or s.batch == batch)
     ]
     if not selected:
         logger.error("未匹配到任何信源 (source=%s, batch=%s)", source_id, batch)
         return 1, []
 
     current_now = now or now_shanghai()
-    max_workers = max(1, int(settings.get("collect", {}).get("max_workers", 6)))
+    max_workers = max(1, settings.collection.fetch.max_workers)
     github_token = os.environ.get("GITHUB_TOKEN") or None
 
-    def _worker(src: dict[str, Any]) -> SourceProbeResult:
+    def _worker(src: SourceConfig) -> SourceProbeResult:
         return fetch_single_source(
             src,
             settings=settings,

@@ -19,6 +19,7 @@ FIXTURES = Path(__file__).resolve().parent / "fixtures"
 if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
+from aimorning.config_schema import LLMConfig
 from aimorning.llm import (
     LLMCallResult,
     OpenAICompatibleLLMClient,
@@ -119,7 +120,7 @@ class TestLLMProbe(unittest.TestCase):
         self.assertIsNone(resolve_llm_api_key({}))
 
         # 2. base_url: CLI override > LLM_BASE_URL > settings.yaml > default
-        cfg = {"base_url": "https://opencode.ai/zen/go/v1", "model": "deepseek-v4.1-flash"}
+        cfg = LLMConfig(base_url="https://opencode.ai/zen/go/v1", model="deepseek-v4.1-flash")
         self.assertEqual(
             resolve_llm_base_url(
                 cfg,

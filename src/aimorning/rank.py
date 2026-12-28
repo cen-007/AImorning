@@ -7,6 +7,7 @@ from collections.abc import Sequence
 from datetime import date
 from typing import Any
 
+from aimorning.config_schema import AppConfig
 from aimorning.filter import TIER_PRIORITY
 from aimorning.llm import (
     LLMClient,
@@ -119,39 +120,35 @@ def select_items(
     scored: Sequence[ScoredItem],
     *,
     target_date: str,
-    settings: dict[str, Any],
+    settings: AppConfig,
 ) -> tuple[list[ScoredItem], list[ScoredItem], dict[str, Any]]:
     """按工作日/周末配额、T4 上限与一手占比目标选品，返回 (selected, github_reserve, meta)。"""
-    select_cfg = settings.get("select", {})
-    weekday_cfg = settings.get("weekday", {})
-    weekend_cfg = settings.get("weekend", {})
-    shortfall_cfg = settings.get("shortfall", {})
+    select_cfg = settings.processing.select
+    weekday_cfg = select_cfg.weekday
+    weekend_cfg = select_cfg.weekend
+    shortfall_cfg = settings.runtime.shortfall
 
-    min_final = float(select_cfg.get("min_final_score", 3.0))
-    min_importance = float(select_cfg.get("min_importance", 3.0))
-    t4_max = int(select_cfg.get("t4_max_per_day", 2))
-    fh_target = float(select_cfg.get("first_handedness_target", 0.60))
-    weekday_min_total = int(shortfall_cfg.get("weekday_min_total", 12))
+    min_final = select_cfg.min_final_score
+    min_importance = select_cfg.min_importance
+    t4_max = select_cfg.t4_max_per_day
+    fh_target = select_cfg.first_handedness_target
+    weekday_min_total = shortfall_cfg.weekday_min_total
 
     is_weekend = date.fromisoformat(target_date).weekday() >= 5
     if is_weekend:
-        per_sec = weekend_cfg.get("per_section", {})
-        sec_min = int(per_sec.get("min", 3))
-        sec_max = int(per_sec.get("max", 5))
+        sec_min = weekend_cfg.per_section.min
+        sec_max = weekend_cfg.per_section.max
         quotas: dict[Section, tuple[int, int]] = {
             "ai": (sec_min, sec_max),
             "tech": (sec_min, sec_max),
             "github": (sec_min, sec_max),
         }
-        total_max: int | None = int(weekend_cfg.get("total_max", 10))
+        total_max: int | None = weekend_cfg.total_max
     else:
-        ai_q = weekday_cfg.get("ai", {})
-        tech_q = weekday_cfg.get("tech", {})
-        gh_q = weekday_cfg.get("github", {})
-        gh_count = int(gh_q.get("count", 5))
+        gh_count = weekday_cfg.github.count
         quotas = {
-            "ai": (int(ai_q.get("min", 6)), int(ai_q.get("max", 8))),
-            "tech": (int(tech_q.get("min", 5)), int(tech_q.get("max", 7))),
+            "ai": (weekday_cfg.ai.min, weekday_cfg.ai.max),
+            "tech": (weekday_cfg.tech.min, weekday_cfg.tech.max),
             "github": (gh_count, gh_count),
         }
         total_max = None
