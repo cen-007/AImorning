@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import html
 import logging
 import re
 import time
@@ -19,12 +18,10 @@ import httpx
 from aimorning.http import get_with_retry
 from aimorning.models import Candidate, SectionHint, Tier
 from aimorning.normalize import canonicalize_url, get_shanghai_tz, to_shanghai_iso
+from aimorning.sampling import clean_and_sample_text, strip_html_and_whitespace
 
 logger = logging.getLogger(__name__)
 
-_SCRIPT_STYLE_RE = re.compile(r"<(script|style)\b[^>]*>.*?</\1>", re.IGNORECASE | re.DOTALL)
-_TAG_RE = re.compile(r"<[^>]+>")
-_WS_RE = re.compile(r"\s+")
 _REPO_HREF_RE = re.compile(r"^/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
 _INT_RE = re.compile(r"[\d,]+")
 
@@ -38,11 +35,7 @@ class AdapterResult:
 
 def clean_description(raw: str | None, max_chars: int = 400) -> str:
     """清除 HTML 标签、反转义实体、压缩空白并截断至 max_chars。"""
-    if not raw:
-        return ""
-    no_script = _SCRIPT_STYLE_RE.sub(" ", raw)
-    no_tags = _TAG_RE.sub(" ", no_script)
-    text = _WS_RE.sub(" ", html.unescape(no_tags)).strip()
+    text = strip_html_and_whitespace(raw)
     if len(text) <= max_chars:
         return text
     return text[: max_chars - 1].rstrip() + "…"
@@ -273,7 +266,7 @@ def fetch_hn_algolia(
         comments = int(hit.get("num_comments") or 0)
         raw_story_text = hit.get("story_text")
         full_story_text = (
-            clean_description(raw_story_text, max_chars=enrich_max_chars)
+            clean_and_sample_text(raw_story_text, max_chars=enrich_max_chars)
             if is_hn_self_post and raw_story_text
             else ""
         )
@@ -370,7 +363,7 @@ def fetch_hf_daily_papers(
             if tracking_params is not None
             else canonicalize_url(raw_url)
         )
-        full_abstract = clean_description(abstract, max_chars=enrich_max_chars)
+        full_abstract = clean_and_sample_text(abstract, max_chars=enrich_max_chars)
         candidates.append(
             Candidate(
                 id=f"{source_id}#{idx}",
