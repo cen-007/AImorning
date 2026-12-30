@@ -167,6 +167,7 @@ def _run_generate_stage(
         resolve_llm_model,
     )
     from aimorning.llm_router import LLMRouter
+    from aimorning.profiles import load_all_profiles
     from aimorning.rank import score_candidates, select_items
     from aimorning.render import render_dry_run_outputs, render_markdown
     from aimorning.summarize import summarize_report
@@ -278,13 +279,18 @@ def _run_generate_stage(
             return EXIT_ERROR
         client = LLMRouter.from_llm_config(llm_cfg, sleep_fn=sleep_fn)
 
-    # 4. Pass 0 全局打分与配额选品
+    # 4. Pass 0 分桶路由打分与配额选品
+    profiles = load_all_profiles()
+    source_profiles = {s.id: s.profile for s in enabled_sources if s.profile}
     scored, score_stats = score_candidates(
         client,
         filtered_candidates,
         model=model,
         temperature=llm_cfg.temperature_score,
         max_tokens=llm_cfg.max_tokens_score,
+        settings=settings,
+        profiles=profiles,
+        source_profiles=source_profiles,
     )
     selected, github_reserve, select_meta = select_items(
         scored,

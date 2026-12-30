@@ -13,6 +13,7 @@ sources:
     weight: 1.0
     section: ai
     adapter: rss
+    profile: ai-news
     url: https://openai.com/news/rss.xml
     enabled: true
     max_candidates: 5
@@ -27,6 +28,7 @@ sources:
     weight: 1.0
     section: ai
     adapter: rss
+    profile: ai-news
     url: https://deepmind.google/blog/rss.xml
     enabled: true
     max_candidates: 5
@@ -41,6 +43,7 @@ sources:
     weight: 1.0
     section: ai
     adapter: rss
+    profile: ai-news
     url: https://huggingface.co/blog/feed.xml
     enabled: true
     max_candidates: 5
@@ -69,6 +72,7 @@ sources:
     weight: 0.95
     section: tech
     adapter: rss
+    profile: tech-deep
     url: https://www.nature.com/nature.rss
     enabled: false
     max_candidates: 5
@@ -112,6 +116,7 @@ sources:
     weight: 0.95
     section: ai
     adapter: rss
+    profile: ai-news
     url: https://simonwillison.net/atom/everything/
     enabled: false
     max_candidates: 5
@@ -140,6 +145,7 @@ sources:
     weight: 0.9
     section: tech
     adapter: rss
+    profile: tech-deep
     url: https://spectrum.ieee.org/feeds/feed.rss
     enabled: false
     max_candidates: 5
@@ -154,6 +160,7 @@ sources:
     weight: 0.9
     section: tech
     adapter: rss
+    profile: tech-deep
     url: https://www.quantamagazine.org/feed/
     enabled: false
     max_candidates: 5
@@ -212,6 +219,7 @@ sources:
     weight: 0.85
     section: ai
     adapter: hf_daily_papers
+    profile: ai-news
     url: https://huggingface.co/api/daily_papers
     enabled: true
     max_candidates: 8
@@ -226,6 +234,7 @@ sources:
     weight: 0.9
     section: github
     adapter: github_trending
+    profile: github-repo
     url: https://github.com/trending
     enabled: true
     max_candidates: 10
@@ -241,6 +250,7 @@ sources:
     weight: 0.9
     section: ai
     adapter: rss
+    profile: ai-news
     url: https://blogs.nvidia.com/blog/category/deep-learning/feed/
     enabled: false
     max_candidates: 5
@@ -269,6 +279,7 @@ sources:
     weight: 0.8
     section: tech
     adapter: rss
+    profile: tech-deep
     url: https://www.wired.com/feed/rss
     enabled: false
     max_candidates: 5

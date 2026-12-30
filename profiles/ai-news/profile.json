@@ -1,0 +1,39 @@
+{
+  "id": "ai-news",
+  "section": "ai",
+  "display_name": "AI 前沿资讯与研究",
+  "default_weights": {
+    "importance": 0.35,
+    "first_handedness": 0.30,
+    "novelty": 0.20,
+    "relevance": 0.15
+  },
+  "default_topic_dedup": true,
+  "sampling": {
+    "max_chars": 3000,
+    "strategy": "head_middle_tail"
+  },
+  "enrichment_blocks": [
+    {
+      "id": "facts",
+      "title": "核心事实",
+      "min_chars": 40,
+      "max_chars": 160,
+      "required": true
+    },
+    {
+      "id": "impact",
+      "title": "行业与工程影响",
+      "min_chars": 15,
+      "max_chars": 65,
+      "required": true
+    },
+    {
+      "id": "context",
+      "title": "前情脉络",
+      "min_chars": 0,
+      "max_chars": 80,
+      "required": false
+    }
+  ]
+}

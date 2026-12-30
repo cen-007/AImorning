@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 from dataclasses import asdict, dataclass, field, fields
 from typing import Any, ClassVar, Literal
 
@@ -168,29 +169,45 @@ class Candidate:
     is_supplement: bool = False
 
 
+def _is_valid_finite_score(value: Any) -> bool:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    num = float(value)
+    return not (math.isnan(num) or math.isinf(num))
+
+
 @dataclass
 class ScoredItem:
-    """全局单次打分与事件聚类结果。"""
+    """全局/分桶打分与事件聚类结果（严格区分 0.0 有效低分与 None 解析失败）。"""
 
     candidate: Candidate
-    importance: float
-    first_handedness: float
-    novelty: float
-    relevance: float
+    importance: float | None
+    first_handedness: float | None
+    novelty: float | None
+    relevance: float | None
     section: Section
     event_cluster: str
     keep_with_reason: str = ""
     resonance_count: int = 1  # 同事件被多少独立源覆盖
+    profile_id: str = ""
+    weights: tuple[float, float, float, float] | None = None
+    parse_failed: bool = False
 
     @property
-    def final_score(self) -> float:
+    def final_score(self) -> float | None:
+        if self.parse_failed:
+            return None
+        dims = (self.importance, self.first_handedness, self.novelty, self.relevance)
+        if any(not _is_valid_finite_score(d) for d in dims):
+            return None
+        w_imp, w_fh, w_nov, w_rel = self.weights or (0.35, 0.25, 0.20, 0.20)
         base = (
-            0.35 * self.importance
-            + 0.25 * self.first_handedness
-            + 0.20 * self.novelty
-            + 0.20 * self.relevance
+            w_imp * float(self.importance)  # type: ignore[arg-type]
+            + w_fh * float(self.first_handedness)  # type: ignore[arg-type]
+            + w_nov * float(self.novelty)  # type: ignore[arg-type]
+            + w_rel * float(self.relevance)  # type: ignore[arg-type]
         )
-        return min(5.0, base)
+        return max(0.0, min(5.0, base))
 
     @property
     def source_type(self) -> str:
