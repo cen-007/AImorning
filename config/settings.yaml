@@ -77,6 +77,19 @@ processing:
     summary_min_chars: 40                    # 弹性下界（Prompt 仍要求 60-120）
     summary_max_chars: 180                   # 弹性上界
     why_max_chars: 65                        # 弹性上界（Prompt 仍要求 <=40）
+  profiles:
+    ai-news:
+      min_final_score: 3.0
+      min_importance: 3.0
+      topic_dedup: true
+    tech-deep:
+      min_final_score: 3.0
+      min_importance: 3.0
+      topic_dedup: true
+    github-repo:
+      min_final_score: 3.0
+      min_importance: 3.0
+      topic_dedup: true
 
 digest:
   locale: zh-CN                              # zh / zh-CN / zh-Hans 统一归口简体中文

@@ -1,0 +1,32 @@
+{
+  "id": "tech-deep",
+  "section": "tech",
+  "display_name": "科技创新与硬核工程",
+  "default_weights": {
+    "importance": 0.30,
+    "first_handedness": 0.25,
+    "novelty": 0.25,
+    "relevance": 0.20
+  },
+  "default_topic_dedup": true,
+  "sampling": {
+    "max_chars": 3000,
+    "strategy": "head_middle_tail"
+  },
+  "enrichment_blocks": [
+    {
+      "id": "breakthrough",
+      "title": "核心突破与事实",
+      "min_chars": 40,
+      "max_chars": 160,
+      "required": true
+    },
+    {
+      "id": "constraints",
+      "title": "工程制约与意义",
+      "min_chars": 15,
+      "max_chars": 65,
+      "required": true
+    }
+  ]
+}

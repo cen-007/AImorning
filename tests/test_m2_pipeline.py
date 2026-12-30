@@ -390,7 +390,7 @@ class TestM2Pipeline(unittest.TestCase):
             return httpx.Response(200, text="<html><body><article>Full web body.</article></body></html>")
 
         def _make_fake_llm() -> _FakeLLM:
-            score_json = json.dumps(
+            ai_score_json = json.dumps(
                 {
                     "items": [
                         {
@@ -400,28 +400,9 @@ class TestM2Pipeline(unittest.TestCase):
                             "novelty": 4,
                             "relevance": 5,
                             "section": "ai",
+                            "profile_id": "ai-news",
                             "event_cluster": "new-reasoning",
                             "keep_with_reason": "官方发布",
-                        },
-                        {
-                            "id": "hacker_news#1",
-                            "importance": 4,
-                            "first_handedness": 4,
-                            "novelty": 4,
-                            "relevance": 4,
-                            "section": "tech",
-                            "event_cluster": "local-c-llm",
-                            "keep_with_reason": "纯 C 本地推理",
-                        },
-                        {
-                            "id": "hacker_news#2",
-                            "importance": 3,
-                            "first_handedness": 3,
-                            "novelty": 3,
-                            "relevance": 4,
-                            "section": "ai",
-                            "event_cluster": "vram-24gb",
-                            "keep_with_reason": "社区实践",
                         },
                         {
                             "id": "hf_daily_papers#1",
@@ -430,6 +411,7 @@ class TestM2Pipeline(unittest.TestCase):
                             "novelty": 4,
                             "relevance": 4,
                             "section": "ai",
+                            "profile_id": "ai-news",
                             "event_cluster": "sparse-1m",
                             "keep_with_reason": "长上下文稀疏注意力论文",
                         },
@@ -440,9 +422,17 @@ class TestM2Pipeline(unittest.TestCase):
                             "novelty": 4,
                             "relevance": 4,
                             "section": "ai",
+                            "profile_id": "ai-news",
                             "event_cluster": "vlm-distill",
                             "keep_with_reason": "端侧蒸馏",
                         },
+                    ]
+                },
+                ensure_ascii=False,
+            )
+            gh_score_json = json.dumps(
+                {
+                    "items": [
                         {
                             "id": "github_trending#1",
                             "importance": 5,
@@ -450,6 +440,7 @@ class TestM2Pipeline(unittest.TestCase):
                             "novelty": 4,
                             "relevance": 5,
                             "section": "github",
+                            "profile_id": "github-repo",
                             "event_cluster": "deepseek-v4",
                             "keep_with_reason": "高星开源推理模型",
                         },
@@ -460,8 +451,38 @@ class TestM2Pipeline(unittest.TestCase):
                             "novelty": 4,
                             "relevance": 4,
                             "section": "github",
+                            "profile_id": "github-repo",
                             "event_cluster": "astral-uv",
                             "keep_with_reason": "极速 Python 工具链",
+                        },
+                    ]
+                },
+                ensure_ascii=False,
+            )
+            mixed_score_json = json.dumps(
+                {
+                    "items": [
+                        {
+                            "id": "hacker_news#1",
+                            "importance": 4,
+                            "first_handedness": 4,
+                            "novelty": 4,
+                            "relevance": 4,
+                            "section": "tech",
+                            "profile_id": "tech-deep",
+                            "event_cluster": "local-c-llm",
+                            "keep_with_reason": "纯 C 本地推理",
+                        },
+                        {
+                            "id": "hacker_news#2",
+                            "importance": 3,
+                            "first_handedness": 3,
+                            "novelty": 3,
+                            "relevance": 4,
+                            "section": "ai",
+                            "profile_id": "ai-news",
+                            "event_cluster": "vram-24gb",
+                            "keep_with_reason": "社区实践",
                         },
                     ]
                 },
@@ -496,7 +517,9 @@ class TestM2Pipeline(unittest.TestCase):
             )
             return _FakeLLM(
                 [
-                    LLMCallResult(score_json, "deepseek-v4.1-flash", "stop", 1000, 500, 1200),
+                    LLMCallResult(ai_score_json, "deepseek-v4.1-flash", "stop", 400, 200, 500),
+                    LLMCallResult(gh_score_json, "deepseek-v4.1-flash", "stop", 300, 150, 400),
+                    LLMCallResult(mixed_score_json, "deepseek-v4.1-flash", "stop", 300, 150, 400),
                     LLMCallResult(write_json, "deepseek-v4.1-flash", "stop", 2200, 800, 2100),
                 ]
             )
@@ -677,7 +700,7 @@ class TestM2Pipeline(unittest.TestCase):
                 templates_dir=ROOT / "templates",
             )
             self.assertEqual(force_code, 0)
-            self.assertEqual(len(force_llm.calls), 2)
+            self.assertEqual(len(force_llm.calls), 4)
 
             # 4. 验证 A2：当日已送达且未传 --force 时，Live generate 幂等跳过（0 HTTP / 0 LLM）
             from aimorning.event_store import append_event, rebuild_and_write_projections

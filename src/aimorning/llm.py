@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import os
 import re
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
@@ -102,12 +103,45 @@ def extract_json_object(raw: str) -> dict[str, Any]:
     return parsed
 
 
-def _clamp_score(value: Any) -> float:
-    try:
+def parse_strict_score(value: Any) -> float | None:
+    """严格解析 0-5 评分：拒绝 bool、NaN、Inf 与非数值；0.0 是有效低分而非 None。"""
+    if isinstance(value, bool) or value is None:
+        return None
+    if isinstance(value, (int, float)):
         num = float(value)
-    except (TypeError, ValueError):
-        return 0.0
+    elif isinstance(value, str):
+        cleaned = value.strip()
+        if not cleaned or cleaned.lower() in ("nan", "inf", "+inf", "-inf", "true", "false", "null", "none"):
+            return None
+        try:
+            num = float(cleaned)
+        except ValueError:
+            return None
+    else:
+        return None
+
+    if math.isnan(num) or math.isinf(num):
+        return None
     return max(0.0, min(5.0, num))
+
+
+def recompute_cluster_stats(scored: Sequence[ScoredItem]) -> tuple[dict[str, int], int, int]:
+    """统一重算跨源共振数（resonance_count）与板块/簇统计（仅统计有效条目）。"""
+    cluster_sources: dict[str, set[str]] = {}
+    for item in scored:
+        if not item.parse_failed:
+            cluster_sources.setdefault(item.event_cluster, set()).add(item.candidate.source_id)
+    for item in scored:
+        item.resonance_count = len(cluster_sources.get(item.event_cluster, {item.candidate.source_id}))
+
+    section_counts = {"ai": 0, "tech": 0, "github": 0}
+    for item in scored:
+        if not item.parse_failed:
+            section_counts[item.section] += 1
+
+    unique_clusters = len(cluster_sources)
+    multi_source_clusters = sum(1 for srcs in cluster_sources.values() if len(srcs) >= 2)
+    return section_counts, unique_clusters, multi_source_clusters
 
 
 def _coerce_section(raw_section: Any, candidate: Candidate) -> Section:
@@ -122,8 +156,14 @@ def _coerce_section(raw_section: Any, candidate: Candidate) -> Section:
 def parse_score_response(
     raw_json: dict[str, Any],
     candidates: Sequence[Candidate],
+    *,
+    forced_profile: Any | None = None,
+    profiles: Mapping[str, Any] | None = None,
+    profile_overrides: Mapping[str, Any] | None = None,
 ) -> tuple[list[ScoredItem], dict[str, Any]]:
-    """将 Pass 0 打分 JSON 校验并转换为强类型 ScoredItem 列表与召回统计。"""
+    """将 Pass 0 打分 JSON 校验并转换为强类型 ScoredItem 列表与召回/解析失败统计。"""
+    from aimorning.profiles import SECTION_TO_DEFAULT_PROFILE, resolve_effective_weights
+
     items_raw = raw_json.get("items")
     if not isinstance(items_raw, list):
         raise ValueError("Score response missing 'items' list")
@@ -131,6 +171,7 @@ def parse_score_response(
     by_id = {c.id: c for c in candidates}
     seen_ids: set[str] = set()
     unknown_ids: list[str] = []
+    parse_failed_ids: list[str] = []
     scored: list[ScoredItem] = []
 
     for row in items_raw:
@@ -145,42 +186,74 @@ def parse_score_response(
             continue
         seen_ids.add(cid)
         cand = by_id[cid]
+
+        imp = parse_strict_score(row.get("importance"))
+        fh = parse_strict_score(row.get("first_handedness"))
+        nov = parse_strict_score(row.get("novelty"))
+        rel = parse_strict_score(row.get("relevance"))
+        parse_failed = any(v is None for v in (imp, fh, nov, rel))
+        if parse_failed:
+            parse_failed_ids.append(cid)
+
+        resolved_profile = forced_profile
+        if resolved_profile is not None:
+            section: Section = resolved_profile.section
+            profile_id = resolved_profile.id
+        else:
+            raw_pid = str(row.get("profile_id") or "").strip().lower()
+            if profiles and raw_pid in profiles and (cand.section_hint != "github" or profiles[raw_pid].section == "github"):
+                resolved_profile = profiles[raw_pid]
+                section = resolved_profile.section
+                profile_id = resolved_profile.id
+            else:
+                section = _coerce_section(row.get("section"), cand)
+                profile_id = SECTION_TO_DEFAULT_PROFILE[section]
+                if profiles and profile_id in profiles:
+                    resolved_profile = profiles[profile_id]
+
+        weights = resolve_effective_weights(resolved_profile, overrides=profile_overrides)
         cluster = str(row.get("event_cluster") or cid).strip().lower()
         scored.append(
             ScoredItem(
                 candidate=cand,
-                importance=_clamp_score(row.get("importance")),
-                first_handedness=_clamp_score(row.get("first_handedness")),
-                novelty=_clamp_score(row.get("novelty")),
-                relevance=_clamp_score(row.get("relevance")),
-                section=_coerce_section(row.get("section"), cand),
+                importance=imp,
+                first_handedness=fh,
+                novelty=nov,
+                relevance=rel,
+                section=section,
                 event_cluster=cluster,
                 keep_with_reason=str(row.get("keep_with_reason") or "").strip(),
+                profile_id=profile_id,
+                weights=weights,
+                parse_failed=parse_failed,
             )
         )
 
-    # 统计跨源共振数（同一 event_cluster 覆盖的独立 source_id 数量）
-    cluster_sources: dict[str, set[str]] = {}
-    for item in scored:
-        cluster_sources.setdefault(item.event_cluster, set()).add(item.candidate.source_id)
-    for item in scored:
-        item.resonance_count = len(cluster_sources.get(item.event_cluster, {item.candidate.source_id}))
+    section_counts, unique_clusters, multi_source_clusters = recompute_cluster_stats(scored)
 
-    scored.sort(key=lambda s: (s.final_score, s.importance), reverse=True)
+    scored.sort(
+        key=lambda s: (
+            not s.parse_failed and s.final_score is not None,
+            s.final_score if s.final_score is not None else -1.0,
+            s.importance if s.importance is not None else -1.0,
+        ),
+        reverse=True,
+    )
     missing_ids = [c.id for c in candidates if c.id not in seen_ids]
-    section_counts = {"ai": 0, "tech": 0, "github": 0}
-    for item in scored:
-        section_counts[item.section] += 1
 
     input_count = len(candidates)
+    valid_count = sum(1 for item in scored if not item.parse_failed and item.final_score is not None)
     stats = {
         "input_count": input_count,
         "returned_count": len(scored),
+        "valid_count": valid_count,
+        "parse_failed_count": len(parse_failed_ids),
+        "parse_failed_ids": parse_failed_ids,
         "missing_ids": missing_ids,
         "unknown_ids": unknown_ids,
         "recall_ratio": round(len(scored) / input_count, 4) if input_count else 1.0,
-        "unique_clusters": len(cluster_sources),
-        "multi_source_clusters": sum(1 for srcs in cluster_sources.values() if len(srcs) >= 2),
+        "unique_clusters": unique_clusters,
+        "multi_source_clusters": multi_source_clusters,
         "section_counts": section_counts,
     }
     return scored, stats
@@ -669,6 +742,7 @@ def run_llm_probe(
                     "reason": s.keep_with_reason,
                 }
                 for s in scored[:5]
+                if s.final_score is not None
             ],
             "bottom_preview": [
                 {
@@ -680,6 +754,7 @@ def run_llm_probe(
                     "reason": s.keep_with_reason,
                 }
                 for s in scored[-3:]
+                if s.final_score is not None
             ],
         }
     except Exception as exc:

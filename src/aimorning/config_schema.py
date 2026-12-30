@@ -349,11 +349,22 @@ class WriteGuardrailsConfig(_StrictModel):
         return self
 
 
+from aimorning.profiles import ScoreWeights
+
+
+class ProfileOverrideConfig(_StrictModel):
+    min_final_score: float | None = Field(default=None, ge=0.0, le=5.0)
+    min_importance: float | None = Field(default=None, ge=0.0, le=5.0)
+    topic_dedup: bool | None = None
+    weights: ScoreWeights | None = None
+
+
 class ProcessingConfig(_StrictModel):
     llm: LLMConfig = Field(default_factory=LLMConfig)
     dedupe: DedupeConfig = Field(default_factory=DedupeConfig)
     select: SelectConfig = Field(default_factory=SelectConfig)
     write_guardrails: WriteGuardrailsConfig = Field(default_factory=WriteGuardrailsConfig)
+    profiles: dict[str, ProfileOverrideConfig] = Field(default_factory=dict)
 
 
 class SynthesisConfig(_StrictModel):
@@ -478,6 +489,7 @@ class SourceConfig(_StrictModel):
     section: Literal["ai", "tech", "mixed", "github"]
     adapter: str = Field(min_length=1)
     extractor: str | None = Field(default=None, min_length=1)
+    profile: str | None = Field(default=None, min_length=1)
     url: str = Field(min_length=1)
     enabled: bool = False
     max_candidates: int = Field(default=5, ge=1, le=50)
@@ -626,8 +638,9 @@ def validate_config_dir(
     *,
     check_env: bool = False,
     env: Mapping[str, str] | None = None,
+    profiles_dir: Path | None = None,
 ) -> ConfigValidationReport:
-    """零网络、零 Token 强校验 config/settings.yaml 与 config/sources.yaml。"""
+    """零网络、零 Token 强校验 config/settings.yaml、config/sources.yaml 与 profiles/。"""
     source_env = env if env is not None else os.environ
     errors: list[str] = []
     missing_env: list[str] = []
@@ -656,6 +669,36 @@ def validate_config_dir(
         sources_cfg = SourcesConfig.model_validate(expanded_sources)
     except (ConfigValidationError, ValidationError) as exc:
         errors.append(f"sources.yaml Schema 校验失败: {exc}")
+
+    # 校验 Processing Profiles 自身以及 settings.yaml / sources.yaml 对 profile_id 的引用
+    from aimorning.profiles import ProfileSecurityError, ProfileValidationError, load_all_profiles
+
+    loaded_profiles = None
+    try:
+        loaded_profiles = load_all_profiles(profiles_dir)
+    except (ProfileValidationError, ProfileSecurityError) as exc:
+        errors.append(f"profiles 校验失败: {exc}")
+
+    if loaded_profiles is not None:
+        if app_cfg is not None:
+            for pid in sorted(app_cfg.processing.profiles.keys()):
+                if pid not in loaded_profiles:
+                    errors.append(
+                        f"settings.yaml processing.profiles 引用了不存在的 profile: {pid!r}"
+                    )
+        if sources_cfg is not None:
+            for src in sources_cfg.sources:
+                if src.profile is None:
+                    continue
+                if src.profile not in loaded_profiles:
+                    errors.append(
+                        f"sources.yaml 信源 {src.id!r} 引用了不存在的 profile: {src.profile!r}"
+                    )
+                elif src.section != "mixed" and loaded_profiles[src.profile].section != src.section:
+                    errors.append(
+                        f"sources.yaml 信源 {src.id!r} (section={src.section}) "
+                        f"与 profile {src.profile!r} (section={loaded_profiles[src.profile].section}) 板块冲突"
+                    )
 
     if check_env and app_cfg is not None:
         missing_env.extend(_check_runtime_credentials(app_cfg, source_env))
