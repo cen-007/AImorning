@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import logging
 import os
-import re
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -15,15 +14,7 @@ from typing import Any
 
 import httpx
 
-from aimorning.adapters import (
-    AdapterResult,
-    clean_description,
-    fetch_github_trending,
-    fetch_hf_daily_papers,
-    fetch_hn_algolia,
-    fetch_rss,
-    parse_timestamp,
-)
+from aimorning.adapters import parse_timestamp
 from aimorning.config_schema import (
     AppConfig,
     SourceConfig,
@@ -31,41 +22,37 @@ from aimorning.config_schema import (
     load_sources_config,
 )
 from aimorning.event_store import append_event
-from aimorning.http import create_http_client, get_with_retry
+from aimorning.http import create_http_client
 from aimorning.models import Candidate, SourceChecked
 from aimorning.normalize import now_shanghai
+from aimorning.registries import (
+    DEFAULT_ADAPTER_REGISTRY,
+    DEFAULT_EXTRACTOR_REGISTRY,
+    AdapterContext,
+    ContentExtractorRegistry,
+    ExtractContext,
+    SourceAdapterRegistry,
+    default_trafilatura_extract,
+)
+from aimorning.sampling import (
+    LOW_QUALITY_CHECK_MAX_CHARS,
+    LOW_QUALITY_EXTRACT_MARKERS,
+    detect_low_quality_extract,
+)
 from aimorning.state import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
-_GITHUB_REPO_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/?#]+)")
-
-# 反爬/JS 禁用/付费墙假成功页特征（仅在短文本 <800 字时触发，避免误杀讨论此类话题的长技术文）
-LOW_QUALITY_EXTRACT_MARKERS: tuple[str, ...] = (
-    "javascript is disabled",
-    "please enable javascript",
-    "javascript is required",
-    "enable javascript and cookies",
-    "checking if the site connection is secure",
-    "verify you are human",
-    "just a moment",
-    "subscribe to continue reading",
-    "access to this page has been denied",
-)
-LOW_QUALITY_CHECK_MAX_CHARS = 800
-
-
-def detect_low_quality_extract(text: str) -> str | None:
-    """检测抽取出的网页正文是否为过短文本或反爬/JS 禁用假成功页，返回失败原因或 None。"""
-    cleaned = text.strip()
-    if len(cleaned) < 120:
-        return "extracted_too_short_or_empty"
-    if len(cleaned) < LOW_QUALITY_CHECK_MAX_CHARS:
-        lowered = cleaned.lower()
-        for marker in LOW_QUALITY_EXTRACT_MARKERS:
-            if marker in lowered:
-                return f"anti_bot_or_js_required:{marker}"
-    return None
+__all__ = [
+    "LOW_QUALITY_CHECK_MAX_CHARS",
+    "LOW_QUALITY_EXTRACT_MARKERS",
+    "SourceProbeResult",
+    "detect_low_quality_extract",
+    "fetch_single_source",
+    "probe_enrich_candidate",
+    "render_validation_markdown",
+    "run_collect_probe",
+]
 
 
 @dataclass(frozen=True)
@@ -95,9 +82,7 @@ def _source_as_dict(source: SourceConfig | dict[str, Any]) -> dict[str, Any]:
 
 
 def _extract_web_text(html_text: str) -> str | None:
-    import trafilatura
-
-    return trafilatura.extract(html_text, include_comments=False)
+    return default_trafilatura_extract(html_text)
 
 
 def _is_stale(
@@ -122,116 +107,25 @@ def probe_enrich_candidate(
     github_token: str | None = None,
     include_full_text: bool = False,
     extractor_fn: Callable[[str], str | None] = _extract_web_text,
+    preferred_extractor: str | None = None,
+    extractor_registry: ContentExtractorRegistry | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> dict[str, Any]:
-    """对单条候选执行正文/README 抽取探针，验证真实云机房 IP 下是否遇反爬或付费墙。"""
-    t0 = time.monotonic()
-
-    # 1. 原生 API 已自带正文（HF Daily Papers abstract / HN 站内帖 story_text），免二次抓取
-    if candidate.full_text:
-        text = candidate.full_text[:max_chars]
-        method = "api_story_text" if candidate.source_id == "hacker_news" else "api_abstract"
-        res: dict[str, Any] = {
-            "source_id": candidate.source_id,
-            "title": candidate.title,
-            "url": candidate.canonical_url,
-            "method": method,
-            "ok": True,
-            "chars": len(text),
-            "latency_ms": int((time.monotonic() - t0) * 1000),
-            "preview": text[:100],
-            "error": None,
-        }
-        if include_full_text:
-            res["full_text"] = text
-        return res
-
-    # 2. GitHub 仓库通过 REST API 校验 README 与活跃时间
-    gh_match = _GITHUB_REPO_URL_RE.match(candidate.canonical_url)
-    if candidate.section_hint == "github" and gh_match:
-        owner, repo = gh_match.group(1), gh_match.group(2)
-        headers = {"Accept": "application/vnd.github+json"}
-        if github_token:
-            headers["Authorization"] = f"Bearer {github_token}"
-        try:
-            meta_resp = get_with_retry(
-                client,
-                f"https://api.github.com/repos/{owner}/{repo}",
-                headers=headers,
-                max_retries=1,
-                sleep_fn=sleep_fn,
-            )
-            pushed_at = meta_resp.json().get("pushed_at")
-            readme_headers = {**headers, "Accept": "application/vnd.github.raw+json"}
-            readme_resp = get_with_retry(
-                client,
-                f"https://api.github.com/repos/{owner}/{repo}/readme",
-                headers=readme_headers,
-                max_retries=1,
-                sleep_fn=sleep_fn,
-            )
-            cleaned = clean_description(readme_resp.text, max_chars=max_chars)
-            res = {
-                "source_id": candidate.source_id,
-                "title": candidate.title,
-                "url": candidate.canonical_url,
-                "method": "github_readme_api",
-                "ok": bool(cleaned),
-                "chars": len(cleaned),
-                "pushed_at": pushed_at,
-                "latency_ms": int((time.monotonic() - t0) * 1000),
-                "preview": cleaned[:100],
-                "error": None if cleaned else "empty readme",
-            }
-            if include_full_text and cleaned:
-                res["full_text"] = cleaned
-            return res
-        except Exception as exc:
-            return {
-                "source_id": candidate.source_id,
-                "title": candidate.title,
-                "url": candidate.canonical_url,
-                "method": "github_readme_api",
-                "ok": False,
-                "chars": 0,
-                "latency_ms": int((time.monotonic() - t0) * 1000),
-                "preview": "",
-                "error": str(exc),
-            }
-
-    # 3. 常规网页用 trafilatura 抽取正文（附反爬/JS 禁用假成功页拦截）
-    try:
-        resp = get_with_retry(client, candidate.canonical_url, max_retries=1, sleep_fn=sleep_fn)
-        extracted = extractor_fn(resp.text) or ""
-        cleaned = clean_description(extracted, max_chars=max_chars)
-        quality_err = detect_low_quality_extract(cleaned)
-        res = {
-            "source_id": candidate.source_id,
-            "title": candidate.title,
-            "url": candidate.canonical_url,
-            "method": "trafilatura",
-            "status_code": resp.status_code,
-            "ok": quality_err is None,
-            "chars": len(cleaned),
-            "latency_ms": int((time.monotonic() - t0) * 1000),
-            "preview": cleaned[:100],
-            "error": quality_err,
-        }
-        if include_full_text and quality_err is None:
-            res["full_text"] = cleaned
-        return res
-    except Exception as exc:
-        return {
-            "source_id": candidate.source_id,
-            "title": candidate.title,
-            "url": candidate.canonical_url,
-            "method": "trafilatura",
-            "ok": False,
-            "chars": 0,
-            "latency_ms": int((time.monotonic() - t0) * 1000),
-            "preview": "",
-            "error": str(exc),
-        }
+    """通过 ContentExtractorRegistry 对单条候选执行正文/README 抽取并返回探针字典。"""
+    registry = extractor_registry or DEFAULT_EXTRACTOR_REGISTRY
+    result = registry.extract(
+        client,
+        candidate,
+        ExtractContext(
+            max_chars=max_chars,
+            github_token=github_token,
+            include_full_text=include_full_text,
+            extractor_fn=extractor_fn,
+            preferred_extractor=preferred_extractor,
+            sleep_fn=sleep_fn,
+        ),
+    )
+    return result.to_probe_dict(include_full_text=include_full_text)
 
 
 def fetch_single_source(
@@ -244,9 +138,11 @@ def fetch_single_source(
     github_token: str | None = None,
     probe_enrich: int = 0,
     extractor_fn: Callable[[str], str | None] = _extract_web_text,
+    adapter_registry: SourceAdapterRegistry | None = None,
+    extractor_registry: ContentExtractorRegistry | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> SourceProbeResult:
-    """抓取单个信源并返回结构化探测结果（异常隔离，不向上抛出）。"""
+    """抓取单个信源并返回结构化探测结果（通过注册表分发，异常隔离不向上抛出）。"""
     src_dict = _source_as_dict(source)
     fetch_cfg = settings.collection.fetch
     windows_cfg = settings.collection.windows
@@ -254,66 +150,32 @@ def fetch_single_source(
     enrich_cfg = settings.collection.enrich
     dedupe_cfg = settings.processing.dedupe
 
-    read_timeout = fetch_cfg.per_source_timeout_seconds
-    description_max_chars = fetch_cfg.description_max_chars
-    window_hours = windows_cfg.supplement_hours
-    enrich_max_chars = enrich_cfg.max_chars
-    tracking_params = frozenset(dedupe_cfg.tracking_params)
-
-    adapter = str(src_dict.get("adapter", "rss"))
+    adapter_name = str(src_dict.get("adapter", "rss"))
+    preferred_extractor = src_dict.get("extractor")
+    registry = adapter_registry or DEFAULT_ADAPTER_REGISTRY
+    ctx = AdapterContext(
+        now=now,
+        target_date=target_date,
+        window_hours=windows_cfg.supplement_hours,
+        description_max_chars=fetch_cfg.description_max_chars,
+        enrich_max_chars=enrich_cfg.max_chars,
+        hn_top_n=signals_cfg.hn_top_n,
+        hn_min_points=signals_cfg.hn_min_points,
+        hf_daily_top_n=signals_cfg.hf_daily_top_n,
+        github_daily_top_n=signals_cfg.github_daily_top_n,
+        github_weekly_top_n=signals_cfg.github_weekly_top_n,
+        github_token=github_token,
+        tracking_params=frozenset(dedupe_cfg.tracking_params),
+        sleep_fn=sleep_fn,
+    )
     t0 = time.monotonic()
 
     try:
-        with create_http_client(read_timeout=read_timeout, transport=transport) as client:
-            if adapter == "rss":
-                result: AdapterResult = fetch_rss(
-                    client,
-                    src_dict,
-                    now=now,
-                    window_hours=window_hours,
-                    description_max_chars=description_max_chars,
-                    tracking_params=tracking_params,
-                    sleep_fn=sleep_fn,
-                )
-            elif adapter == "hn_algolia":
-                result = fetch_hn_algolia(
-                    client,
-                    src_dict,
-                    now=now,
-                    window_hours=window_hours,
-                    hn_top_n=signals_cfg.hn_top_n,
-                    hn_min_points=signals_cfg.hn_min_points,
-                    description_max_chars=description_max_chars,
-                    enrich_max_chars=enrich_max_chars,
-                    tracking_params=tracking_params,
-                    sleep_fn=sleep_fn,
-                )
-            elif adapter == "hf_daily_papers":
-                result = fetch_hf_daily_papers(
-                    client,
-                    src_dict,
-                    now=now,
-                    target_date=target_date,
-                    hf_daily_top_n=signals_cfg.hf_daily_top_n,
-                    description_max_chars=description_max_chars,
-                    enrich_max_chars=enrich_max_chars,
-                    tracking_params=tracking_params,
-                    sleep_fn=sleep_fn,
-                )
-            elif adapter == "github_trending":
-                result = fetch_github_trending(
-                    client,
-                    src_dict,
-                    now=now,
-                    github_daily_top_n=signals_cfg.github_daily_top_n,
-                    github_weekly_top_n=signals_cfg.github_weekly_top_n,
-                    description_max_chars=description_max_chars,
-                    github_token=github_token,
-                    tracking_params=tracking_params,
-                    sleep_fn=sleep_fn,
-                )
-            else:
-                raise ValueError(f"Unsupported adapter: {adapter}")
+        with create_http_client(
+            read_timeout=fetch_cfg.per_source_timeout_seconds,
+            transport=transport,
+        ) as client:
+            result = registry.fetch(adapter_name, client, src_dict, ctx)
 
             latency_ms = int((time.monotonic() - t0) * 1000)
             stale = _is_stale(
@@ -329,9 +191,11 @@ def fetch_single_source(
                         probe_enrich_candidate(
                             client,
                             cand,
-                            max_chars=enrich_max_chars,
+                            max_chars=enrich_cfg.max_chars,
                             github_token=github_token,
                             extractor_fn=extractor_fn,
+                            preferred_extractor=preferred_extractor,
+                            extractor_registry=extractor_registry,
                             sleep_fn=sleep_fn,
                         )
                     )
@@ -342,7 +206,7 @@ def fetch_single_source(
                 batch=src_dict.get("batch"),
                 tier=str(src_dict["tier"]),
                 section=str(src_dict["section"]),
-                adapter=adapter,
+                adapter=adapter_name,
                 enabled=bool(src_dict.get("enabled", False)),
                 ok=True,
                 latency_ms=latency_ms,
@@ -362,7 +226,7 @@ def fetch_single_source(
             batch=src_dict.get("batch"),
             tier=str(src_dict["tier"]),
             section=str(src_dict["section"]),
-            adapter=adapter,
+            adapter=adapter_name,
             enabled=bool(src_dict.get("enabled", False)),
             ok=False,
             latency_ms=latency_ms,
@@ -433,6 +297,8 @@ def run_collect_probe(
     now: datetime | None = None,
     transport: httpx.BaseTransport | None = None,
     extractor_fn: Callable[[str], str | None] = _extract_web_text,
+    adapter_registry: SourceAdapterRegistry | None = None,
+    extractor_registry: ContentExtractorRegistry | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> tuple[int, list[SourceProbeResult]]:
     """执行只抓取探针：写 validation.{json,md}、candidates.json 与 out/ 调试事件流。"""
@@ -464,6 +330,8 @@ def run_collect_probe(
             github_token=github_token,
             probe_enrich=probe_enrich,
             extractor_fn=extractor_fn,
+            adapter_registry=adapter_registry,
+            extractor_registry=extractor_registry,
             sleep_fn=sleep_fn,
         )
 

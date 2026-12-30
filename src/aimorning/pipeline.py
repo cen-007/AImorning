@@ -296,6 +296,7 @@ def _run_generate_stage(
         return EXIT_GENERATION_FAILED
 
     # 5. Enrich（仅对入围条目并发补全正文/README）
+    source_extractors = {s.id: s.extractor for s in enabled_sources if s.extractor}
     enriched_selected, enrich_stats = enrich_selected_items(
         selected,
         now=current_now,
@@ -304,6 +305,7 @@ def _run_generate_stage(
         github_token=github_token,
         transport=http_transport,
         extractor_fn=extractor_fn,
+        source_extractors=source_extractors,
         sleep_fn=sleep_fn,
     )
     if not enriched_selected:

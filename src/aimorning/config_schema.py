@@ -476,7 +476,8 @@ class SourceConfig(_StrictModel):
     tier: Literal["T1", "T2", "T3", "T4"]
     weight: float = Field(default=1.0, gt=0.0, le=5.0)
     section: Literal["ai", "tech", "mixed", "github"]
-    adapter: Literal["rss", "hn_algolia", "hf_daily_papers", "github_trending"]
+    adapter: str = Field(min_length=1)
+    extractor: str | None = Field(default=None, min_length=1)
     url: str = Field(min_length=1)
     enabled: bool = False
     max_candidates: int = Field(default=5, ge=1, le=50)
@@ -484,6 +485,32 @@ class SourceConfig(_StrictModel):
     lang: str = Field(default="en", min_length=1)
     verified_at: str | None = None
     role: Literal["radar"] | None = None
+
+    @field_validator("adapter")
+    @classmethod
+    def _check_registered_adapter(cls, v: str) -> str:
+        from aimorning.registries import DEFAULT_ADAPTER_REGISTRY
+
+        if not DEFAULT_ADAPTER_REGISTRY.has(v):
+            registered = ", ".join(DEFAULT_ADAPTER_REGISTRY.names())
+            raise ValueError(
+                f"source adapter {v!r} 未注册（可用: {registered}）"
+            )
+        return v
+
+    @field_validator("extractor")
+    @classmethod
+    def _check_registered_extractor(cls, v: str | None) -> str | None:
+        if v is None:
+            return None
+        from aimorning.registries import DEFAULT_EXTRACTOR_REGISTRY
+
+        if not DEFAULT_EXTRACTOR_REGISTRY.has(v):
+            registered = ", ".join(DEFAULT_EXTRACTOR_REGISTRY.names())
+            raise ValueError(
+                f"source extractor {v!r} 未注册（可用: {registered}）"
+            )
+        return v
 
     @field_validator("url")
     @classmethod
