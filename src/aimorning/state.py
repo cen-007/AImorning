@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
@@ -37,14 +38,18 @@ def is_already_delivered(sent_state: dict[str, Any], target_date: str) -> bool:
 
 
 def detect_unhealthy_sources(
-    health_state: dict[str, Any],
+    health_state: Mapping[str, Any],
     consecutive_fail_alert: int = 3,
     zero_output_days_alert: int = 7,
+    *,
+    enabled_ids: set[str] | frozenset[str] | None = None,
 ) -> list[str]:
-    """扫描 project_health 产出的按自然日归并信源记录，返回异常提醒列表。"""
+    """扫描 project_health 产出的按自然日归并信源记录，返回异常提醒列表（忽略已禁用信源）。"""
     warnings: list[str] = []
     sources = health_state.get("sources", {})
     for source_id, records in sorted(sources.items()):
+        if enabled_ids is not None and source_id not in enabled_ids:
+            continue
         if not records:
             continue
 

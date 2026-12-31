@@ -19,7 +19,23 @@ MAX_RETRY_AFTER_SECONDS = 10.0
 
 
 class SafeHTTPClient(httpx.Client):
-    """在 httpx.Client 基础上增加跨源重定向敏感头剥离与重定向目标 SSRF 校验。"""
+    """在 httpx.Client 基础上增加跨源重定向敏感头剥离与重定向目标 SSRF 校验。
+
+    生产环境（未注入自定义 MockTransport）默认开启 DNS 解析校验防 DNS Rebinding；
+    离线单测注入 transport 时默认免外网 DNS 查询，亦可通过 resolve_dns=True + dns_resolver 显式测试。
+    """
+
+    def __init__(
+        self,
+        *args: Any,
+        resolve_dns: bool | None = None,
+        dns_resolver: Callable[..., list[Any]] | None = None,
+        **kwargs: Any,
+    ) -> None:
+        transport = kwargs.get("transport")
+        self.resolve_dns: bool = (transport is None) if resolve_dns is None else bool(resolve_dns)
+        self.dns_resolver: Callable[..., list[Any]] | None = dns_resolver
+        super().__init__(*args, **kwargs)
 
     def _build_redirect_request(
         self,
@@ -28,7 +44,11 @@ class SafeHTTPClient(httpx.Client):
     ) -> httpx.Request:
         redirect_req = super()._build_redirect_request(request, response)
         target_url = str(redirect_req.url)
-        validate_safe_url(target_url)
+        validate_safe_url(
+            target_url,
+            resolve_dns=self.resolve_dns,
+            resolver=self.dns_resolver,
+        )
         if is_cross_origin(str(request.url), target_url):
             for header_name in list(redirect_req.headers.keys()):
                 if header_name.lower() in SENSITIVE_HEADER_NAMES:
@@ -42,13 +62,17 @@ def create_http_client(
     read_timeout: float = 10.0,
     user_agent: str = DEFAULT_USER_AGENT,
     transport: httpx.BaseTransport | None = None,
+    resolve_dns: bool | None = None,
+    dns_resolver: Callable[..., list[Any]] | None = None,
 ) -> httpx.Client:
-    """创建同步 SafeHTTPClient 实例，支持测试注入 MockTransport。"""
+    """创建同步 SafeHTTPClient 实例，生产默认开启 SSRF DNS 校验，支持测试注入 MockTransport。"""
     return SafeHTTPClient(
         follow_redirects=True,
         timeout=httpx.Timeout(read_timeout, connect=connect_timeout),
         headers={"User-Agent": user_agent},
         transport=transport,
+        resolve_dns=resolve_dns,
+        dns_resolver=dns_resolver,
     )
 
 
@@ -75,7 +99,11 @@ def get_with_retry(
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> httpx.Response:
     """执行 GET 请求（先做安全 URL 校验），仅对网络/超时、429 与 5xx 退避重试。"""
-    validate_safe_url(url)
+    validate_safe_url(
+        url,
+        resolve_dns=bool(getattr(client, "resolve_dns", False)),
+        resolver=getattr(client, "dns_resolver", None),
+    )
     last_exc: Exception | None = None
     for attempt in range(max_retries + 1):
         try:

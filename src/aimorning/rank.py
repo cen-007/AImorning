@@ -1,9 +1,11 @@
-"""Pass 0 分桶/全局打分聚类（省钱两级路由 + 严格打分契约）与工作日/周末配额选品引擎。"""
+"""Pass 0 分桶/全局打分聚类（省钱两级路由 + 零 Token 跨桶簇归并 + 严格阈值）与两阶段配额选品引擎。"""
 
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, replace
 from datetime import date
 from typing import Any
 
@@ -18,21 +20,77 @@ from aimorning.llm import (
     recompute_cluster_stats,
 )
 from aimorning.models import Candidate, ScoredItem, Section
+from aimorning.normalize import EN_STOPWORDS, normalize_title, title_similarity, token_jaccard
 from aimorning.profiles import SECTION_TO_DEFAULT_PROFILE, ProcessingProfile
 
 logger = logging.getLogger(__name__)
+
+_GH_REPO_URL_RE = re.compile(r"^https?://github\.com/([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)")
+_GH_REPO_TITLE_RE = re.compile(r"^([A-Za-z0-9_.-]+)/([A-Za-z0-9_.-]+)$")
+_ARXIV_ID_RE = re.compile(
+    r"(?:arxiv\.org/(?:abs|pdf|html)/|huggingface\.co/papers/)(\d{4}\.\d{4,5})(?:v\d+)?"
+)
+_SLUG_SPLIT_RE = re.compile(r"[^a-z0-9\u4e00-\u9fff]+")
+_DIGIT_TOKEN_RE = re.compile(r"\d+")
+
+_RESERVED_GITHUB_OWNERS: frozenset[str] = frozenset(
+    {
+        "trending",
+        "topics",
+        "orgs",
+        "features",
+        "blog",
+        "about",
+        "sponsors",
+        "settings",
+        "notifications",
+        "explore",
+        "collections",
+    }
+)
+
+_GENERIC_CLUSTER_STOPWORDS: frozenset[str] = EN_STOPWORDS | frozenset(
+    {
+        "ai",
+        "new",
+        "news",
+        "release",
+        "releases",
+        "released",
+        "launch",
+        "launches",
+        "launched",
+        "update",
+        "updates",
+        "model",
+        "models",
+        "open",
+        "source",
+        "cluster",
+        "tech",
+        "github",
+        "repo",
+        "blog",
+        "post",
+        "item",
+        "paper",
+        "discussion",
+    }
+)
 
 
 class ScoringFailedError(RuntimeError):
     """Pass 0 全部候选均解析失败或无任何有效评分时抛出。"""
 
 
-def _scored_sort_key(item: ScoredItem) -> tuple[int, float, int, int, str]:
+def _scored_sort_key(item: ScoredItem) -> tuple[int, float, float, int, int, str]:
     invalid_rank = 1 if (item.parse_failed or item.final_score is None) else 0
-    score_val = item.final_score if item.final_score is not None else -1.0
+    rank_val = item.ranking_score if item.ranking_score is not None else -1.0
+    raw_val = item.final_score if item.final_score is not None else -1.0
     return (
         invalid_rank,
-        -score_val,
+        -rank_val,
+        -raw_val,
         TIER_PRIORITY.get(item.candidate.tier, 9),
         1 if item.candidate.is_supplement else 0,
         item.candidate.published_at,
@@ -45,7 +103,7 @@ def passes_score_threshold(
     min_final_score: float | None,
     min_importance: float | None,
 ) -> bool:
-    """严格打分阈值校验：parse_failed 或 score=None 在任何阈值配置（含 None）下绝不放行。"""
+    """严格打分阈值校验：仅比较物理 0-5 质量分 final_score，parse_failed 或 None 绝不放行。"""
     if item.parse_failed or item.final_score is None or item.importance is None:
         return False
     if min_final_score is not None and item.final_score < min_final_score:
@@ -53,6 +111,215 @@ def passes_score_threshold(
     if min_importance is not None and item.importance < min_importance:
         return False
     return True
+
+
+# ==================== 零 Token 确定性跨桶事件簇归并 ====================
+
+
+@dataclass(frozen=True)
+class _ClusterFingerprint:
+    bucket: str
+    slug: str
+    norm_title: str
+    title_digits: frozenset[str]
+    entity_keys: frozenset[str]
+    gh_repos: frozenset[str]
+    core_tokens: frozenset[str]
+    digits: frozenset[str]
+
+
+def _infer_routing_bucket(cand: Candidate, source_profiles: Mapping[str, str] | None = None) -> str:
+    if source_profiles and cand.source_id in source_profiles:
+        return source_profiles[cand.source_id]
+    if cand.section_hint in SECTION_TO_DEFAULT_PROFILE:
+        return SECTION_TO_DEFAULT_PROFILE[cand.section_hint]  # type: ignore[index]
+    return "mixed"
+
+
+def _extract_entity_anchors(cand: Candidate) -> tuple[frozenset[str], frozenset[str]]:
+    keys: set[str] = set()
+    gh_repos: set[str] = set()
+    for url_str in (cand.canonical_url, cand.url):
+        gh_m = _GH_REPO_URL_RE.match(url_str)
+        if gh_m and gh_m.group(1).lower() not in _RESERVED_GITHUB_OWNERS:
+            repo_slug = f"{gh_m.group(1).lower()}/{gh_m.group(2).lower().removesuffix('.git')}"
+            keys.add(f"gh:{repo_slug}")
+            gh_repos.add(repo_slug)
+        ax_m = _ARXIV_ID_RE.search(url_str.lower())
+        if ax_m:
+            keys.add(f"arxiv:{ax_m.group(1)}")
+
+    if cand.section_hint == "github":
+        title_m = _GH_REPO_TITLE_RE.match(cand.title.strip())
+        if title_m:
+            repo_slug = f"{title_m.group(1).lower()}/{title_m.group(2).lower()}"
+            keys.add(f"gh:{repo_slug}")
+            gh_repos.add(repo_slug)
+    return frozenset(keys), frozenset(gh_repos)
+
+
+def _build_fingerprint(
+    item: ScoredItem,
+    *,
+    source_profiles: Mapping[str, str] | None = None,
+) -> _ClusterFingerprint:
+    slug = item.event_cluster.strip().lower()
+    raw_tokens = [tok for tok in _SLUG_SPLIT_RE.split(slug) if tok]
+    core_tokens = frozenset(
+        tok
+        for tok in raw_tokens
+        if tok not in _GENERIC_CLUSTER_STOPWORDS and not tok.isdigit()
+    )
+    digits = frozenset(_DIGIT_TOKEN_RE.findall(slug))
+    norm_t = normalize_title(item.candidate.title)
+    title_digits = frozenset(_DIGIT_TOKEN_RE.findall(norm_t))
+    entity_keys, gh_repos = _extract_entity_anchors(item.candidate)
+    return _ClusterFingerprint(
+        bucket=_infer_routing_bucket(item.candidate, source_profiles),
+        slug=slug,
+        norm_title=norm_t,
+        title_digits=title_digits,
+        entity_keys=entity_keys,
+        gh_repos=gh_repos,
+        core_tokens=core_tokens,
+        digits=digits,
+    )
+
+
+def _is_same_cross_bucket_event(
+    a: ScoredItem,
+    fa: _ClusterFingerprint,
+    b: ScoredItem,
+    fb: _ClusterFingerprint,
+    *,
+    title_sim_threshold: float,
+    token_jaccard_threshold: float,
+) -> bool:
+    # 1. 硬锚点（全桶通用）：显式同 event_cluster、同规范化 URL、同 GitHub 仓库或同 arXiv 论文 ID
+    if fa.slug and fa.slug == fb.slug:
+        return True
+    if a.candidate.canonical_url == b.candidate.canonical_url:
+        return True
+    if fa.entity_keys & fb.entity_keys:
+        return True
+
+    haystack_b = f"{b.candidate.title} {b.candidate.canonical_url}".lower()
+    if any(repo in haystack_b for repo in fa.gh_repos):
+        return True
+    haystack_a = f"{a.candidate.title} {a.candidate.canonical_url}".lower()
+    if any(repo in haystack_a for repo in fb.gh_repos):
+        return True
+
+    # 2. 软锚点（仅用于跨路由桶且数字/版本号无冲突的条目，不推翻同桶内 LLM 显式区分的不同簇）
+    if fa.bucket == fb.bucket:
+        return False
+
+    if fa.norm_title and fb.norm_title and fa.title_digits == fb.title_digits:
+        if token_jaccard(fa.norm_title, fb.norm_title) >= token_jaccard_threshold:
+            return True
+        if title_similarity(fa.norm_title, fb.norm_title) >= title_sim_threshold:
+            return True
+
+    if fa.digits == fb.digits and len(fa.core_tokens) >= 2 and len(fb.core_tokens) >= 2:
+        shared = len(fa.core_tokens & fb.core_tokens)
+        min_len = min(len(fa.core_tokens), len(fb.core_tokens))
+        if shared >= 2 and (shared / min_len) >= 0.66:
+            return True
+    return False
+
+
+def _group_cross_bucket_components(
+    valid_items: Sequence[ScoredItem],
+    *,
+    title_sim_threshold: float = 0.88,
+    token_jaccard_threshold: float = 0.75,
+    source_profiles: Mapping[str, str] | None = None,
+) -> list[list[ScoredItem]]:
+    n = len(valid_items)
+    if n <= 1:
+        return [[item] for item in valid_items]
+
+    fingerprints = [
+        _build_fingerprint(item, source_profiles=source_profiles) for item in valid_items
+    ]
+    parent = list(range(n))
+
+    def _find(x: int) -> int:
+        while parent[x] != x:
+            parent[x] = parent[parent[x]]
+            x = parent[x]
+        return x
+
+    for i in range(n):
+        for j in range(i + 1, n):
+            if _is_same_cross_bucket_event(
+                valid_items[i],
+                fingerprints[i],
+                valid_items[j],
+                fingerprints[j],
+                title_sim_threshold=title_sim_threshold,
+                token_jaccard_threshold=token_jaccard_threshold,
+            ):
+                ri, rj = _find(i), _find(j)
+                if ri != rj:
+                    parent[rj] = ri
+
+    groups: dict[int, list[ScoredItem]] = {}
+    for idx, item in enumerate(valid_items):
+        groups.setdefault(_find(idx), []).append(item)
+    return list(groups.values())
+
+
+def _harmonize_cross_bucket_clusters(
+    scored: list[ScoredItem],
+    *,
+    settings: AppConfig | None = None,
+    source_profiles: Mapping[str, str] | None = None,
+) -> None:
+    """将跨桶同事件连通分量的 event_cluster 统一对齐为该分量最优代表的 canonical slug。"""
+    dedupe_cfg = settings.processing.dedupe if settings is not None else None
+    t_sim = dedupe_cfg.title_similarity if dedupe_cfg is not None else 0.88
+    t_jac = dedupe_cfg.token_jaccard if dedupe_cfg is not None else 0.75
+    valid = [s for s in scored if not s.parse_failed and s.final_score is not None]
+    for comp in _group_cross_bucket_components(
+        valid,
+        title_sim_threshold=t_sim,
+        token_jaccard_threshold=t_jac,
+        source_profiles=source_profiles,
+    ):
+        if len(comp) <= 1:
+            continue
+        leader = min(comp, key=_scored_sort_key)
+        canonical_slug = leader.event_cluster.strip().lower() or leader.candidate.id
+        for member in comp:
+            member.event_cluster = canonical_slug
+
+
+def _dedupe_by_event_cluster(
+    scored: Sequence[ScoredItem],
+    *,
+    settings: AppConfig | None = None,
+) -> list[ScoredItem]:
+    """跨桶事件簇归并去重：每个事件簇只保留最优代表并汇总跨源共振数。"""
+    dedupe_cfg = settings.processing.dedupe if settings is not None else None
+    t_sim = dedupe_cfg.title_similarity if dedupe_cfg is not None else 0.88
+    t_jac = dedupe_cfg.token_jaccard if dedupe_cfg is not None else 0.75
+    valid = [s for s in scored if not s.parse_failed and s.final_score is not None]
+    representatives: list[ScoredItem] = []
+    for comp in _group_cross_bucket_components(
+        valid,
+        title_sim_threshold=t_sim,
+        token_jaccard_threshold=t_jac,
+    ):
+        best = min(comp, key=_scored_sort_key)
+        unique_sources = {m.candidate.source_id for m in comp}
+        representatives.append(
+            replace(best, resonance_count=max(best.resonance_count, len(unique_sources)))
+        )
+    return sorted(representatives, key=_scored_sort_key)
+
+
+# ==================== 省钱两级分桶路由与 Pass 0 打分 ====================
 
 
 def route_candidates_to_buckets(
@@ -106,7 +373,6 @@ def _score_single_batch(
     total_completion_tokens = call1.completion_tokens
     calls = 1
 
-    # 遗漏条目补评 1 次，仍缺则安全丢弃（不对 parse_failed 条目无限重试）
     missing_ids: list[str] = list(stats.get("missing_ids", []))
     if missing_ids:
         by_id = {c.id: c for c in candidates}
@@ -139,7 +405,8 @@ def _score_single_batch(
                         existing_ids.add(item.candidate.id)
                 missing_ids = [c.id for c in candidates if c.id not in existing_ids]
                 stats["parse_failed_ids"] = sorted(
-                    set(stats.get("parse_failed_ids", [])) | set(retry_stats.get("parse_failed_ids", []))
+                    set(stats.get("parse_failed_ids", []))
+                    | set(retry_stats.get("parse_failed_ids", []))
                 )
                 stats["parse_failed_count"] = len(stats["parse_failed_ids"])
             except Exception as exc:
@@ -169,7 +436,7 @@ def score_candidates(
     profiles: Mapping[str, ProcessingProfile] | None = None,
     source_profiles: Mapping[str, str] | None = None,
 ) -> tuple[list[ScoredItem], dict[str, Any]]:
-    """调用 Pass 0 打分聚类（传入 profiles 时按省钱两级路由分桶批量打分）。"""
+    """调用 Pass 0 打分聚类（传入 profiles 时按省钱两级路由分桶批量打分并做跨桶簇归并）。"""
     if not candidates:
         return [], {
             "input_count": 0,
@@ -195,7 +462,6 @@ def score_candidates(
         )
     else:
         buckets = route_candidates_to_buckets(candidates, source_profiles=source_profiles)
-        # 稳定顺序：先按 profiles 字典序执行静态桶，最后执行 mixed 桶
         ordered_keys = [k for k in sorted(buckets.keys()) if k != "mixed"]
         if "mixed" in buckets:
             ordered_keys.append("mixed")
@@ -241,7 +507,11 @@ def score_candidates(
             finish_reasons.append(f"{bucket_key}:{batch_stats.get('finish_reason', '')}")
             actual_model = str(batch_stats.get("actual_model") or actual_model)
 
-        # 跨桶重算全量跨源共振数与板块统计
+        _harmonize_cross_bucket_clusters(
+            scored,
+            settings=settings,
+            source_profiles=source_profiles,
+        )
         section_counts, unique_clusters, multi_source_clusters = recompute_cluster_stats(scored)
 
         stats = {
@@ -281,16 +551,7 @@ def score_candidates(
     return scored, stats
 
 
-def _dedupe_by_event_cluster(scored: Sequence[ScoredItem]) -> list[ScoredItem]:
-    """同一 event_cluster 只保留综合分最高的一条（并列优先 T1 > T2 > T3 > T4）。"""
-    best_by_cluster: dict[str, ScoredItem] = {}
-    for item in sorted(scored, key=_scored_sort_key):
-        if item.parse_failed or item.final_score is None:
-            continue
-        key = item.event_cluster.strip().lower() or item.candidate.id
-        if key not in best_by_cluster:
-            best_by_cluster[key] = item
-    return sorted(best_by_cluster.values(), key=_scored_sort_key)
+# ==================== 两阶段单源限流水填充选品 ====================
 
 
 def _first_hand_ratio(items: Sequence[ScoredItem]) -> float:
@@ -300,11 +561,7 @@ def _first_hand_ratio(items: Sequence[ScoredItem]) -> float:
     return fh / len(items)
 
 
-def _effective_thresholds(
-    item: ScoredItem,
-    *,
-    settings: AppConfig,
-) -> tuple[float, float]:
+def _effective_thresholds(item: ScoredItem, *, settings: AppConfig) -> tuple[float, float]:
     select_cfg = settings.processing.select
     min_final = select_cfg.min_final_score
     min_imp = select_cfg.min_importance
@@ -317,26 +574,154 @@ def _effective_thresholds(
     return min_final, min_imp
 
 
+def _filter_seen_clusters(
+    items: Sequence[ScoredItem],
+    *,
+    seen_entries: Sequence[Mapping[str, Any]],
+    exclude_seen_date: str | None,
+) -> tuple[list[ScoredItem], int]:
+    if not seen_entries:
+        return list(items), 0
+    seen_clusters = {
+        str(e.get("event_cluster") or "").strip().lower()
+        for e in seen_entries
+        if (exclude_seen_date is None or str(e.get("date") or "") != exclude_seen_date)
+        and str(e.get("event_cluster") or "").strip()
+    }
+    if not seen_clusters:
+        return list(items), 0
+    kept = [s for s in items if s.event_cluster.strip().lower() not in seen_clusters]
+    return kept, len(items) - len(kept)
+
+
+def _two_pass_water_fill(
+    qualified: Sequence[ScoredItem],
+    *,
+    quotas: Mapping[Section, tuple[int, int]],
+    per_source_cap: int,
+    t4_max: int,
+) -> tuple[dict[Section, list[ScoredItem]], dict[str, int]]:
+    """两阶段水填充：Pass A 实施非 GitHub 单源上限；Pass B 仅在板块不足 min 时保底回填。"""
+    chosen: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
+    deferred: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
+    source_counts: dict[str, int] = {}
+    t4_used = 0
+
+    def _can_take_source(item: ScoredItem) -> bool:
+        if item.section == "github":
+            return True
+        return source_counts.get(item.candidate.source_id, 0) < per_source_cap
+
+    def _record_pick(item: ScoredItem) -> None:
+        nonlocal t4_used
+        chosen[item.section].append(item)
+        if item.section != "github":
+            sid = item.candidate.source_id
+            source_counts[sid] = source_counts.get(sid, 0) + 1
+        if item.candidate.tier == "T4":
+            t4_used += 1
+
+    ordered = sorted(qualified, key=_scored_sort_key)
+    primaries = [s for s in ordered if not s.candidate.is_supplement]
+    supplements = [s for s in ordered if s.candidate.is_supplement]
+
+    # Pass A1: 主池按全局 ranking_score 分配至板块 max
+    for item in primaries:
+        _, q_max = quotas[item.section]
+        if len(chosen[item.section]) >= q_max:
+            continue
+        if item.candidate.tier == "T4" and t4_used >= t4_max:
+            continue
+        if not _can_take_source(item):
+            deferred[item.section].append(item)
+            continue
+        _record_pick(item)
+
+    # Pass A2: 24-48h 补位池仅在板块不足 min 时补至 min
+    for item in supplements:
+        q_min, _ = quotas[item.section]
+        if len(chosen[item.section]) >= q_min:
+            continue
+        if item.candidate.tier == "T4" and t4_used >= t4_max:
+            continue
+        if not _can_take_source(item):
+            deferred[item.section].append(item)
+            continue
+        _record_pick(item)
+
+    # Pass B: 若遍历所有其他信源后仍不足板块 min，允许从被单源上限暂缓的合格候选中补足至 min
+    for sec in ("ai", "tech", "github"):
+        q_min, _ = quotas[sec]
+        for item in deferred[sec]:
+            if len(chosen[sec]) >= q_min:
+                break
+            if item.candidate.tier == "T4" and t4_used >= t4_max:
+                continue
+            _record_pick(item)
+        chosen[sec].sort(key=_scored_sort_key)
+
+    return chosen, source_counts
+
+
+def _rebalance_first_hand_target(
+    chosen_by_sec: dict[Section, list[ScoredItem]],
+    by_section: Mapping[Section, Sequence[ScoredItem]],
+    *,
+    source_counts: dict[str, int],
+    per_source_cap: int,
+    fh_target: float,
+) -> None:
+    def _all_chosen() -> list[ScoredItem]:
+        return [*chosen_by_sec["ai"], *chosen_by_sec["tech"], *chosen_by_sec["github"]]
+
+    while _all_chosen() and _first_hand_ratio(_all_chosen()) < fh_target:
+        swapped = False
+        chosen_ids = {s.candidate.id for s in _all_chosen()}
+        for sec in ("ai", "tech"):
+            unselected_fh = [
+                s
+                for s in by_section[sec]
+                if s.candidate.id not in chosen_ids
+                and s.candidate.tier in ("T1", "T2")
+                and source_counts.get(s.candidate.source_id, 0) < per_source_cap
+            ]
+            replaceable = [s for s in chosen_by_sec[sec] if s.candidate.tier in ("T3", "T4")]
+            if unselected_fh and replaceable:
+                victim = max(replaceable, key=_scored_sort_key)
+                replacement = min(unselected_fh, key=_scored_sort_key)
+                chosen_by_sec[sec].remove(victim)
+                chosen_by_sec[sec].append(replacement)
+                chosen_by_sec[sec].sort(key=_scored_sort_key)
+                v_sid = victim.candidate.source_id
+                r_sid = replacement.candidate.source_id
+                source_counts[v_sid] = max(0, source_counts.get(v_sid, 1) - 1)
+                source_counts[r_sid] = source_counts.get(r_sid, 0) + 1
+                swapped = True
+                break
+        if not swapped:
+            break
+
+
 def select_items(
     scored: Sequence[ScoredItem],
     *,
     target_date: str,
     settings: AppConfig,
-) -> tuple[list[ScoredItem], list[ScoredItem], dict[str, Any]]:
-    """按工作日/周末配额、T4 上限、严格阈值与一手占比目标选品，返回 (selected, github_reserve, meta)。"""
+    seen_entries: Sequence[Mapping[str, Any]] = (),
+    exclude_seen_date: str | None = None,
+) -> tuple[list[ScoredItem], dict[Section, list[ScoredItem]], dict[str, Any]]:
+    """按配额、单源 3/2 上限、T4 上限、严格阈值与一手占比选品，返回 (selected, reserves, meta)。"""
     select_cfg = settings.processing.select
     weekday_cfg = select_cfg.weekday
     weekend_cfg = select_cfg.weekend
     shortfall_cfg = settings.runtime.shortfall
 
-    t4_max = select_cfg.t4_max_per_day
-    fh_target = select_cfg.first_handedness_target
-    weekday_min_total = shortfall_cfg.weekday_min_total
-
     is_weekend = date.fromisoformat(target_date).weekday() >= 5
+    per_source_cap = (
+        select_cfg.per_source_max_weekend if is_weekend else select_cfg.per_source_max_weekday
+    )
     if is_weekend:
-        sec_min = weekend_cfg.per_section.min
-        sec_max = weekend_cfg.per_section.max
+        sec_min, sec_max = weekend_cfg.per_section.min, weekend_cfg.per_section.max
         quotas: dict[Section, tuple[int, int]] = {
             "ai": (sec_min, sec_max),
             "tech": (sec_min, sec_max),
@@ -352,98 +737,73 @@ def select_items(
         }
         total_max = None
 
-    deduped = _dedupe_by_event_cluster(scored)
+    deduped = _dedupe_by_event_cluster(scored, settings=settings)
+    unseen_items, dropped_seen_cluster = _filter_seen_clusters(
+        deduped,
+        seen_entries=seen_entries,
+        exclude_seen_date=exclude_seen_date,
+    )
+
     qualified: list[ScoredItem] = []
-    for s in deduped:
-        if s.section == "github" and s.candidate.tier == "T4":
+    for item in unseen_items:
+        if item.section == "github" and item.candidate.tier == "T4":
             continue
-        min_final, min_imp = _effective_thresholds(s, settings=settings)
-        if passes_score_threshold(s, min_final_score=min_final, min_importance=min_imp):
-            qualified.append(s)
+        min_final, min_imp = _effective_thresholds(item, settings=settings)
+        if passes_score_threshold(item, min_final_score=min_final, min_importance=min_imp):
+            qualified.append(item)
 
     by_section: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
     for item in qualified:
         by_section[item.section].append(item)
 
-    chosen_by_sec: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
-    t4_used = 0
+    chosen_by_sec, source_counts = _two_pass_water_fill(
+        qualified,
+        quotas=quotas,
+        per_source_cap=per_source_cap,
+        t4_max=select_cfg.t4_max_per_day,
+    )
+    _rebalance_first_hand_target(
+        chosen_by_sec,
+        by_section,
+        source_counts=source_counts,
+        per_source_cap=per_source_cap,
+        fh_target=select_cfg.first_handedness_target,
+    )
 
-    for sec in ("ai", "tech", "github"):
-        q_min, q_max = quotas[sec]
-        pool = by_section[sec]
-        primaries = [s for s in pool if not s.candidate.is_supplement]
-        supplements = [s for s in pool if s.candidate.is_supplement]
-
-        for item in primaries:
-            if len(chosen_by_sec[sec]) >= q_max:
-                break
-            if item.candidate.tier == "T4" and t4_used >= t4_max:
-                continue
-            chosen_by_sec[sec].append(item)
-            if item.candidate.tier == "T4":
-                t4_used += 1
-
-        # 主池不足 min 时用 24–48h 补位池补到 min（不超 min）
-        for item in supplements:
-            if len(chosen_by_sec[sec]) >= q_min:
-                break
-            if item.candidate.tier == "T4" and t4_used >= t4_max:
-                continue
-            chosen_by_sec[sec].append(item)
-            if item.candidate.tier == "T4":
-                t4_used += 1
-
-    # 一手/准一手占比保护：若 (T1+T2)/总数 < 目标，按同板块用未选 T1/T2 替换最低分 T3/T4
     def _all_chosen() -> list[ScoredItem]:
         return [*chosen_by_sec["ai"], *chosen_by_sec["tech"], *chosen_by_sec["github"]]
 
-    while _all_chosen() and _first_hand_ratio(_all_chosen()) < fh_target:
-        swapped = False
-        chosen_ids = {s.candidate.id for s in _all_chosen()}
-        for sec in ("ai", "tech"):
-            unselected_fh = [
-                s
-                for s in by_section[sec]
-                if s.candidate.id not in chosen_ids and s.candidate.tier in ("T1", "T2")
-            ]
-            replaceable = [
-                s for s in chosen_by_sec[sec] if s.candidate.tier in ("T3", "T4")
-            ]
-            if unselected_fh and replaceable:
-                victim = max(replaceable, key=_scored_sort_key)  # 分数最低的 T3/T4
-                replacement = min(unselected_fh, key=_scored_sort_key)  # 分数最高的未选 T1/T2
-                chosen_by_sec[sec].remove(victim)
-                chosen_by_sec[sec].append(replacement)
-                chosen_by_sec[sec].sort(key=_scored_sort_key)
-                swapped = True
-                break
-        if not swapped:
-            break
-
-    # 周末总量硬上限（默认 <=10），优先裁剪条数最多的板块末尾，尽量保持三板块均衡
     if total_max is not None:
+        sec_floor = weekend_cfg.per_section.min
         while len(_all_chosen()) > total_max:
             non_empty = [sec for sec in ("ai", "tech", "github") if chosen_by_sec[sec]]
             if not non_empty:
                 break
-            over_min = [sec for sec in non_empty if len(chosen_by_sec[sec]) > 3]
-            candidates_sec = over_min or non_empty
-            drop_sec = max(candidates_sec, key=lambda sec: _scored_sort_key(chosen_by_sec[sec][-1]))
+            over_min = [sec for sec in non_empty if len(chosen_by_sec[sec]) > sec_floor]
+            drop_sec = max(
+                over_min or non_empty,
+                key=lambda sec: _scored_sort_key(chosen_by_sec[sec][-1]),
+            )
             chosen_by_sec[drop_sec].pop()
 
     selected = _all_chosen()
     selected_ids = {s.candidate.id for s in selected}
-    github_reserve = [s for s in by_section["github"] if s.candidate.id not in selected_ids]
+    reserves: dict[Section, list[ScoredItem]] = {
+        sec: [s for s in by_section[sec] if s.candidate.id not in selected_ids]
+        for sec in ("ai", "tech", "github")
+    }
 
     ratio = _first_hand_ratio(selected)
-    shortfall = (not is_weekend) and (len(selected) < weekday_min_total)
+    shortfall = (not is_weekend) and (len(selected) < shortfall_cfg.weekday_min_total)
     meta = {
         "is_weekend": is_weekend,
+        "per_source_cap": per_source_cap,
+        "dropped_seen_cluster": dropped_seen_cluster,
         "qualified_count": len(qualified),
         "selected_count": len(selected),
         "section_counts": {sec: len(chosen_by_sec[sec]) for sec in ("ai", "tech", "github")},
         "first_hand_ratio": round(ratio, 4),
-        "below_first_handedness_target": bool(selected) and (ratio < fh_target),
+        "below_first_handedness_target": bool(selected) and (ratio < select_cfg.first_handedness_target),
         "shortfall": shortfall,
     }
-    return selected, github_reserve, meta
+    return selected, reserves, meta

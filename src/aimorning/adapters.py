@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from datetime import date, datetime, timedelta, timezone
 from email.utils import parsedate_to_datetime
@@ -107,6 +107,15 @@ def _is_http_url(url: str) -> bool:
     return url.startswith(("http://", "https://"))
 
 
+def _resolve_source_weight(source: Mapping[str, Any]) -> float:
+    raw = source.get("weight", 1.0)
+    try:
+        val = float(raw)
+    except (TypeError, ValueError):
+        return 1.0
+    return val if val > 0.0 else 1.0
+
+
 def fetch_rss(
     client: httpx.Client,
     source: dict[str, Any],
@@ -138,6 +147,7 @@ def fetch_rss(
     section_hint: SectionHint = source["section"]
     lang = str(source.get("lang", "en"))
     max_candidates = int(source.get("max_candidates", 5))
+    source_weight = _resolve_source_weight(source)
 
     for idx, entry in enumerate(entries, start=1):
         title = clean_description(str(entry.get("title", "")), max_chars=240)
@@ -176,6 +186,7 @@ def fetch_rss(
                     description=desc,
                     collected_at=collected_iso,
                     lang=lang,
+                    source_weight=source_weight,
                 ),
             )
         )
@@ -248,6 +259,7 @@ def fetch_hn_algolia(
     section_hint: SectionHint = source["section"]
     lang = str(source.get("lang", "en"))
     max_candidates = min(hn_top_n, int(source.get("max_candidates", 10)))
+    source_weight = _resolve_source_weight(source)
 
     candidates: list[Candidate] = []
     for idx, (points, dt, hit) in enumerate(selected[:max_candidates], start=1):
@@ -290,6 +302,7 @@ def fetch_hn_algolia(
                 native_score=float(points),
                 collected_at=collected_iso,
                 lang=lang,
+                source_weight=source_weight,
             )
         )
 
@@ -299,33 +312,59 @@ def fetch_hn_algolia(
     )
 
 
+def _resolve_hf_listed_at(
+    item: Mapping[str, Any],
+    paper: Mapping[str, Any],
+    *,
+    batch_date: str,
+    now: datetime,
+) -> datetime:
+    """解析论文登上 HF Daily Papers 的有效时间（避免误用数日前的 arXiv 初稿提交时间）。"""
+    tz = get_shanghai_tz()
+    batch_utc_start = datetime.fromisoformat(f"{batch_date}T00:00:00+00:00").astimezone(tz)
+    for raw in (item.get("submittedOnDailyAt"), paper.get("submittedOnDailyAt")):
+        dt = parse_timestamp(raw)
+        if dt is not None and dt >= batch_utc_start:
+            return min(dt, now)
+    batch_anchor = datetime.fromisoformat(f"{batch_date}T12:00:00+00:00").astimezone(tz)
+    return min(batch_anchor, now)
+
+
 def fetch_hf_daily_papers(
     client: httpx.Client,
     source: dict[str, Any],
     *,
     now: datetime,
     target_date: str,
+    window_hours: int = 48,
+    max_lookback_days: int = 3,
     hf_daily_top_n: int = 20,
     description_max_chars: int = 400,
     enrich_max_chars: int = 3000,
     tracking_params: frozenset[str] | set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> AdapterResult:
-    """抓取 Hugging Face Daily Papers 官方 JSON API（当日为空自动回退前一天）。"""
+    """抓取 Hugging Face Daily Papers 官方 JSON API（跨周末最多回退 3 天，按实际上榜时间过滤窗口）。"""
     url = str(source["url"])
-    resp = get_with_retry(client, url, params={"date": target_date}, sleep_fn=sleep_fn)
-    items = resp.json()
+    base_date = date.fromisoformat(target_date)
+    effective_batch_date = target_date
     fallback_used: str | None = None
+    items: list[Any] = []
 
-    if isinstance(items, list) and not items:
-        prev_date = (date.fromisoformat(target_date) - timedelta(days=1)).isoformat()
-        resp = get_with_retry(client, url, params={"date": prev_date}, sleep_fn=sleep_fn)
-        items = resp.json()
-        fallback_used = f"prev_date:{prev_date}"
+    for offset in range(0, max(0, max_lookback_days) + 1):
+        query_date = (base_date - timedelta(days=offset)).isoformat()
+        resp = get_with_retry(client, url, params={"date": query_date}, sleep_fn=sleep_fn)
+        payload = resp.json()
+        if not isinstance(payload, list):
+            raise ValueError("HF Daily Papers response must be a JSON list")
+        if payload:
+            items = payload
+            effective_batch_date = query_date
+            if offset > 0:
+                fallback_used = f"lookback:{query_date}"
+            break
 
-    if not isinstance(items, list):
-        raise ValueError("HF Daily Papers response must be a JSON list")
-
+    cutoff = now - timedelta(hours=window_hours)
     collected_iso = to_shanghai_iso(now)
     newest_dt: datetime | None = None
     parsed_rows: list[tuple[int, datetime, str, str, str]] = []
@@ -338,11 +377,16 @@ def fetch_hf_daily_papers(
         title = clean_description(str(item.get("title") or paper.get("title") or ""), max_chars=240)
         if not paper_id or not title:
             continue
-        dt = parse_timestamp(item.get("publishedAt") or paper.get("publishedAt") or now)
-        if dt is None:
-            continue
+        dt = _resolve_hf_listed_at(
+            item,
+            paper,
+            batch_date=effective_batch_date,
+            now=now,
+        )
         if newest_dt is None or dt > newest_dt:
             newest_dt = dt
+        if dt < cutoff:
+            continue
         upvotes = int(paper.get("upvotes") or item.get("upvotes") or 0)
         abstract = str(paper.get("summary") or item.get("summary") or "").strip()
         parsed_rows.append((upvotes, dt, paper_id, title, abstract))
@@ -354,6 +398,7 @@ def fetch_hf_daily_papers(
     section_hint: SectionHint = source["section"]
     lang = str(source.get("lang", "en"))
     max_candidates = min(hf_daily_top_n, int(source.get("max_candidates", 8)))
+    source_weight = _resolve_source_weight(source)
 
     candidates: list[Candidate] = []
     for idx, (upvotes, dt, paper_id, title, abstract) in enumerate(parsed_rows[:max_candidates], start=1):
@@ -380,6 +425,7 @@ def fetch_hf_daily_papers(
                 native_score=float(upvotes),
                 collected_at=collected_iso,
                 lang=lang,
+                source_weight=source_weight,
             )
         )
 
@@ -512,6 +558,31 @@ def _fetch_github_search_fallback(
     return repos
 
 
+def _interleave_unique_repos(
+    daily_rows: Sequence[dict[str, Any]],
+    weekly_rows: Sequence[dict[str, Any]],
+    *,
+    limit: int,
+) -> list[dict[str, Any]]:
+    """日榜与周榜去重交替编排，避免日榜与昨日 seen 重合时周榜高质项目被前置 [:limit] 全截断。"""
+    if limit <= 0:
+        return []
+    merged: dict[str, dict[str, Any]] = {}
+    max_len = max(len(daily_rows), len(weekly_rows), 0)
+    for i in range(max_len):
+        if i < len(daily_rows):
+            row = daily_rows[i]
+            merged.setdefault(str(row["repo"]), {**row, "bucket": "daily"})
+            if len(merged) >= limit:
+                break
+        if i < len(weekly_rows):
+            row = weekly_rows[i]
+            merged.setdefault(str(row["repo"]), {**row, "bucket": "weekly"})
+            if len(merged) >= limit:
+                break
+    return list(merged.values())[:limit]
+
+
 def fetch_github_trending(
     client: httpx.Client,
     source: dict[str, Any],
@@ -524,25 +595,33 @@ def fetch_github_trending(
     tracking_params: frozenset[str] | set[str] | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
 ) -> AdapterResult:
-    """抓取 GitHub Trending 日榜 + 周榜；失败或为空时自动回退 GitHub Search API。"""
+    """抓取 GitHub Trending 日榜 + 周榜交替编排；均失败或为空时自动回退 GitHub Search API。"""
     base_url = str(source["url"]).rstrip("/")
-    max_candidates = int(source.get("max_candidates", 10))
-    merged: dict[str, dict[str, Any]] = {}
+    max_candidates = int(source.get("max_candidates", 16))
+    daily_rows: list[dict[str, Any]] = []
+    weekly_rows: list[dict[str, Any]] = []
     fallback_used: str | None = None
 
     try:
         daily_resp = get_with_retry(client, base_url, sleep_fn=sleep_fn)
-        for row in parse_github_trending_html(daily_resp.text)[:github_daily_top_n]:
-            merged.setdefault(row["repo"], {**row, "bucket": "daily"})
-
-        weekly_resp = get_with_retry(client, f"{base_url}?since=weekly", sleep_fn=sleep_fn)
-        for row in parse_github_trending_html(weekly_resp.text)[:github_weekly_top_n]:
-            merged.setdefault(row["repo"], {**row, "bucket": "weekly"})
+        daily_rows = parse_github_trending_html(daily_resp.text)[:github_daily_top_n]
     except Exception as exc:
-        logger.warning("GitHub Trending HTML 抓取失败（%s），准备回退 Search API", exc)
+        logger.warning("GitHub Trending 日榜抓取失败（%s）", exc)
 
-    if not merged:
+    try:
+        weekly_resp = get_with_retry(client, f"{base_url}?since=weekly", sleep_fn=sleep_fn)
+        weekly_rows = parse_github_trending_html(weekly_resp.text)[:github_weekly_top_n]
+    except Exception as exc:
+        logger.warning("GitHub Trending 周榜抓取失败（%s）", exc)
+
+    selected_rows = _interleave_unique_repos(
+        daily_rows,
+        weekly_rows,
+        limit=max_candidates,
+    )
+    if not selected_rows:
         fallback_used = "github_search_api"
+        fallback_map: dict[str, dict[str, Any]] = {}
         for row in _fetch_github_search_fallback(
             client,
             now=now,
@@ -550,7 +629,8 @@ def fetch_github_trending(
             github_token=github_token,
             sleep_fn=sleep_fn,
         ):
-            merged.setdefault(row["repo"], row)
+            fallback_map.setdefault(str(row["repo"]), row)
+        selected_rows = list(fallback_map.values())[:max_candidates]
 
     collected_iso = to_shanghai_iso(now)
     source_id = str(source["id"])
@@ -558,9 +638,10 @@ def fetch_github_trending(
     tier: Tier = source["tier"]
     section_hint: SectionHint = source["section"]
     lang = str(source.get("lang", "en"))
+    source_weight = _resolve_source_weight(source)
 
     candidates: list[Candidate] = []
-    for idx, row in enumerate(list(merged.values())[:max_candidates], start=1):
+    for idx, row in enumerate(selected_rows[:max_candidates], start=1):
         repo = str(row["repo"])
         raw_url = f"https://github.com/{repo}"
         canon = (
@@ -585,6 +666,7 @@ def fetch_github_trending(
                 native_score=float(stars) if stars is not None else None,
                 collected_at=collected_iso,
                 lang=lang,
+                source_weight=source_weight,
             )
         )
 

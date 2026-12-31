@@ -27,16 +27,22 @@ import logging
 import os
 import smtplib
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from pathlib import Path
 from typing import Any, Literal
 
-from aimorning.event_store import append_event, rebuild_and_write_projections
+from aimorning.event_store import (
+    append_event,
+    iter_events,
+    project_realtime_health,
+    rebuild_and_write_projections,
+)
 from aimorning.models import (
     DigestReport,
+    EventRecord,
     HealthSummary,
     IssueGenerated,
     ItemPublished,
@@ -145,6 +151,63 @@ def _load_app_config_optional(config_dir: Path) -> Any | None:
         return load_app_config(path)
     except ImportError:
         return None
+
+
+def evaluate_issue_health(
+    *,
+    historical_events: Sequence[EventRecord],
+    corrupted_lines: int,
+    source_events: Sequence[SourceChecked],
+    enabled_source_ids: frozenset[str],
+    enriched_count: int,
+    target_date: str,
+    is_weekend: bool,
+    weekday_min_total: int,
+    consecutive_fail_alert: int,
+    zero_output_days_alert: int,
+    health_days: int,
+    elapsed_seconds: int,
+) -> tuple[HealthSummary, bool]:
+    """纯函数：基于内存实时健康投影与 Enrich 后有效条数，统一生成当期 HealthSummary 与 shortfall 标志。"""
+    health_view = project_realtime_health(
+        historical_events,
+        source_events,
+        today=target_date,
+        health_days=health_days,
+        corrupted_event_lines=corrupted_lines,
+    )
+    warnings = detect_unhealthy_sources(
+        health_view,
+        consecutive_fail_alert=consecutive_fail_alert,
+        zero_output_days_alert=zero_output_days_alert,
+        enabled_ids=enabled_source_ids,
+    )
+    for ev in source_events:
+        if not ev.ok and not any(w.startswith(f"{ev.source_id} 连续 ") for w in warnings):
+            msg = f"{ev.source_id} 本次抓取失败"
+            if msg not in warnings:
+                warnings.append(msg)
+
+    is_shortfall = (not is_weekend) and (enriched_count < weekday_min_total)
+    if is_shortfall:
+        warnings.append(
+            f"工作日有效入选 {enriched_count} 条（低于目标下限 {weekday_min_total} 条）"
+        )
+
+    sources_ok = sum(1 for ev in source_events if ev.ok)
+    sources_total = len(source_events)
+    status_label = (
+        "降级" if (is_shortfall or sources_ok < sources_total or bool(warnings)) else "正常"
+    )
+    summary = HealthSummary(
+        status_label=status_label,
+        sources_ok=sources_ok,
+        sources_total=sources_total,
+        critic_fixes=0,
+        elapsed_seconds=elapsed_seconds,
+        warnings=warnings,
+    )
+    return summary, is_shortfall
 
 
 def _run_generate_stage(
@@ -292,22 +355,24 @@ def _run_generate_stage(
         profiles=profiles,
         source_profiles=source_profiles,
     )
-    selected, github_reserve, select_meta = select_items(
+    selected, reserves, select_meta = select_items(
         scored,
         target_date=cfg.date,
         settings=settings,
+        seen_entries=seen_entries,
+        exclude_seen_date=None if cfg.dry_run else cfg.date,
     )
     if not selected:
         logger.error("打分与阈值筛选后无入选条目（qualified=%d），中止生成", select_meta["qualified_count"])
         return EXIT_GENERATION_FAILED
 
-    # 5. Enrich（仅对入围条目并发补全正文/README）
+    # 5. Enrich（仅对入围条目并发补全正文/README，不合格条目由三板块候补池顺位替换）
     source_extractors = {s.id: s.extractor for s in enabled_sources if s.extractor}
     enriched_selected, enrich_stats = enrich_selected_items(
         selected,
         now=current_now,
         settings=settings,
-        github_reserve=github_reserve,
+        reserves=reserves,
         github_token=github_token,
         transport=http_transport,
         extractor_fn=extractor_fn,
@@ -318,30 +383,31 @@ def _run_generate_stage(
         logger.error("Enrich 过滤后无可用入选条目，中止生成")
         return EXIT_GENERATION_FAILED
 
-    # 6. 汇总健康告警（仅当期/历史只读检查）
-    warnings: list[str] = []
+    # 6. 汇总健康告警（内存态实时投影合入今日事件，不提前写 state/ 或 events/）
+    hist_events: list[EventRecord] = []
+    corrupted_lines = 0
     if not cfg.dry_run:
-        health_state = read_json_or_default(cfg.state_dir / "health.json", {"sources": {}})
-        warnings.extend(
-            detect_unhealthy_sources(
-                health_state,
-                consecutive_fail_alert=health_cfg.consecutive_fail_alert,
-                zero_output_days_alert=health_cfg.zero_output_days_alert,
-            )
-        )
-    for r in probe_results:
-        if not r.ok:
-            msg = f"{r.source_id} 本次抓取失败"
-            if msg not in warnings:
-                warnings.append(msg)
-        elif r.stale:
-            msg = f"{r.source_id} 疑似停更（超过新鲜度阈值）"
-            if msg not in warnings:
-                warnings.append(msg)
+        scan_cutoff = (
+            date.fromisoformat(cfg.date) - timedelta(days=retention_cfg.scan_days)
+        ).isoformat()
+        hist_events, corrupted_lines = iter_events(cfg.events_dir, since_date=scan_cutoff)
 
-    status_label = "正常"
-    if select_meta.get("shortfall") or sources_ok < sources_total:
-        status_label = "降级"
+    health_summary, is_shortfall = evaluate_issue_health(
+        historical_events=hist_events,
+        corrupted_lines=corrupted_lines,
+        source_events=source_events,
+        enabled_source_ids=frozenset(s.id for s in enabled_sources),
+        enriched_count=len(enriched_selected),
+        target_date=cfg.date,
+        is_weekend=bool(select_meta.get("is_weekend")),
+        weekday_min_total=shortfall_cfg.weekday_min_total,
+        consecutive_fail_alert=health_cfg.consecutive_fail_alert,
+        zero_output_days_alert=health_cfg.zero_output_days_alert,
+        health_days=retention_cfg.health_days,
+        elapsed_seconds=max(1, int(time.monotonic() - t0)),
+    )
+    select_meta["post_enrich_count"] = len(enriched_selected)
+    select_meta["shortfall"] = is_shortfall
 
     site_base = deliver_cfg.site_base_url.rstrip("/")
     page_url = f"{site_base}/posts/{cfg.date}.html" if site_base else None
@@ -349,14 +415,6 @@ def _run_generate_stage(
     first_hand_ratio = round(fh_count / len(enriched_selected), 4) if enriched_selected else 0.0
 
     # 7. Pass 1 写作（single 模式）
-    health_summary = HealthSummary(
-        status_label=status_label,
-        sources_ok=sources_ok,
-        sources_total=sources_total,
-        critic_fixes=0,
-        elapsed_seconds=max(1, int(time.monotonic() - t0)),
-        warnings=warnings,
-    )
     report, write_stats = summarize_report(
         client,
         enriched_selected,

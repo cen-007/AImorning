@@ -64,6 +64,8 @@ processing:
     min_final_score: 3.0
     min_importance: 3.0
     t4_max_per_day: 2
+    per_source_max_weekday: 3
+    per_source_max_weekend: 2
     supplement_tiers: [T2, T3]
     first_handedness_target: 0.60
     weekday:
