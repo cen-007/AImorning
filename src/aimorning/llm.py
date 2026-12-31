@@ -23,7 +23,7 @@ from aimorning.llm_router import (
     LLMRouter,
     ProviderUnavailableError,
 )
-from aimorning.models import Candidate, ScoredItem, Section
+from aimorning.models import Candidate, ScoredItem, Section, _filter_known_fields
 from aimorning.state import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -420,7 +420,7 @@ def _load_candidates_file(path: Path) -> list[Candidate]:
     candidates: list[Candidate] = []
     for row in rows:
         if isinstance(row, dict):
-            candidates.append(Candidate(**row))
+            candidates.append(Candidate(**_filter_known_fields(Candidate, row)))
     return candidates
 
 

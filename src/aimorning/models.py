@@ -167,6 +167,7 @@ class Candidate:
     collected_at: str = ""
     lang: str = "en"
     is_supplement: bool = False
+    source_weight: float = 1.0
 
 
 def _is_valid_finite_score(value: Any) -> bool:
@@ -208,6 +209,16 @@ class ScoredItem:
             + w_rel * float(self.relevance)  # type: ignore[arg-type]
         )
         return max(0.0, min(5.0, base))
+
+    @property
+    def ranking_score(self) -> float | None:
+        """过线候选排序分：仅用于阈值通过后的优先级微调，绝不污染 final_score 0-5 质量分物理含义。"""
+        score = self.final_score
+        if score is None:
+            return None
+        raw_w = self.candidate.source_weight
+        weight = float(raw_w) if (_is_valid_finite_score(raw_w) and float(raw_w) > 0.0) else 1.0
+        return score * weight
 
     @property
     def source_type(self) -> str:

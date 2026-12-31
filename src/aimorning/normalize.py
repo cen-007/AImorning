@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from datetime import datetime, timedelta, timezone
+from difflib import SequenceMatcher
 from urllib.parse import parse_qsl, urlencode, urlsplit, urlunsplit
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
@@ -85,3 +86,19 @@ def normalize_title(title: str) -> str:
     cleaned = _PUNCT_RE.sub(" ", title.lower()).strip()
     tokens = [tok for tok in cleaned.split() if tok not in EN_STOPWORDS]
     return " ".join(tokens)
+
+
+def title_similarity(a: str, b: str) -> float:
+    """基于归一化文本计算字符序列相似度（0.0–1.0）。"""
+    if not a or not b:
+        return 0.0
+    return SequenceMatcher(None, a, b).ratio()
+
+
+def token_jaccard(a: str, b: str) -> float:
+    """基于空白分词计算词元集合 Jaccard 重合度（0.0–1.0）。"""
+    ta = set(a.split())
+    tb = set(b.split())
+    if not ta or not tb:
+        return 0.0
+    return len(ta & tb) / len(ta | tb)

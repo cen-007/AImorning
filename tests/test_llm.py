@@ -300,7 +300,14 @@ class TestLLMProbe(unittest.TestCase):
         def http_handler(request: httpx.Request) -> httpx.Response:
             u = str(request.url)
             if "api.github.com/repos/acme/nano-vllm/readme" in u:
-                return httpx.Response(200, text="# nano-vllm\nA fast local inference server with paged attention.")
+                return httpx.Response(
+                    200,
+                    text=(
+                        "# nano-vllm\n\n"
+                        "A fast local inference server with paged attention, continuous batching, "
+                        "prefix caching, and OpenAI-compatible streaming endpoints for consumer GPUs."
+                    ),
+                )
             if "api.github.com/repos/acme/nano-vllm" in u:
                 return httpx.Response(200, json={"pushed_at": "2026-12-26T01:00:00Z"})
             return httpx.Response(200, text="<html><body><article>Full article text.</article></body></html>")

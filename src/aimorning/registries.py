@@ -28,6 +28,7 @@ from aimorning.sampling import (
 from aimorning.security import validate_safe_url
 
 _GITHUB_REPO_URL_RE = re.compile(r"^https?://github\.com/([^/]+)/([^/?#]+)")
+MIN_GITHUB_README_CHARS = 120
 
 
 class UnknownAdapterError(ValueError):
@@ -193,6 +194,7 @@ class HfDailyPapersSourceAdapter:
             source,
             now=ctx.now,
             target_date=ctx.target_date,
+            window_hours=ctx.window_hours,
             hf_daily_top_n=ctx.hf_daily_top_n,
             description_max_chars=ctx.description_max_chars,
             enrich_max_chars=ctx.enrich_max_chars,
@@ -308,6 +310,7 @@ class GitHubReadmeExtractor:
         if ctx.github_token:
             headers["Authorization"] = f"Bearer {ctx.github_token}"
 
+        pushed_at: str | None = None
         try:
             meta_resp = get_with_retry(
                 client,
@@ -326,28 +329,32 @@ class GitHubReadmeExtractor:
                 sleep_fn=ctx.sleep_fn,
             )
             cleaned = clean_and_sample_text(readme_resp.text, max_chars=ctx.max_chars)
-            ok = bool(cleaned)
+            ok = len(cleaned) >= MIN_GITHUB_README_CHARS
             return ExtractResult(
                 source_id=candidate.source_id,
                 title=candidate.title,
                 url=candidate.canonical_url,
                 method="github_readme_api",
+                status_code=readme_resp.status_code,
                 ok=ok,
                 chars=len(cleaned),
                 pushed_at=pushed_at,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 preview=cleaned[:100],
-                error=None if ok else "empty readme",
+                error=None if ok else "readme_too_short_or_empty",
                 full_text=cleaned if (ctx.include_full_text and ok) else None,
             )
         except Exception as exc:
+            status_code = exc.response.status_code if isinstance(exc, httpx.HTTPStatusError) else None
             return ExtractResult(
                 source_id=candidate.source_id,
                 title=candidate.title,
                 url=candidate.canonical_url,
                 method="github_readme_api",
+                status_code=status_code,
                 ok=False,
                 chars=0,
+                pushed_at=pushed_at,
                 latency_ms=int((time.monotonic() - t0) * 1000),
                 preview="",
                 error=str(exc),
@@ -372,7 +379,11 @@ class TrafilaturaExtractor:
         t0 = time.monotonic()
         extract_fn = ctx.extractor_fn or default_trafilatura_extract
         try:
-            safe_url = validate_safe_url(candidate.canonical_url)
+            safe_url = validate_safe_url(
+                candidate.canonical_url,
+                resolve_dns=bool(getattr(client, "resolve_dns", False)),
+                resolver=getattr(client, "dns_resolver", None),
+            )
             resp = get_with_retry(client, safe_url, max_retries=1, sleep_fn=ctx.sleep_fn)
             extracted = extract_fn(resp.text) or ""
             cleaned = clean_and_sample_text(extracted, max_chars=ctx.max_chars)

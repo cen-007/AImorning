@@ -237,7 +237,7 @@ sources:
     profile: github-repo
     url: https://github.com/trending
     enabled: true
-    max_candidates: 10
+    max_candidates: 16
     expected_max_stale_days: 2
     lang: en
     verified_at: "2026-12-26"

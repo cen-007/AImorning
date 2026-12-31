@@ -5,29 +5,14 @@ from __future__ import annotations
 from collections.abc import Sequence
 from dataclasses import replace
 from datetime import datetime, timedelta
-from difflib import SequenceMatcher
 from typing import Any
 
 from aimorning.adapters import parse_timestamp
 from aimorning.config_schema import AppConfig
 from aimorning.models import Candidate
-from aimorning.normalize import normalize_title
+from aimorning.normalize import normalize_title, title_similarity, token_jaccard
 
 TIER_PRIORITY: dict[str, int] = {"T1": 0, "T2": 1, "T3": 2, "T4": 3}
-
-
-def _title_similarity(a: str, b: str) -> float:
-    if not a or not b:
-        return 0.0
-    return SequenceMatcher(None, a, b).ratio()
-
-
-def _token_jaccard(a: str, b: str) -> float:
-    ta = set(a.split())
-    tb = set(b.split())
-    if not ta or not tb:
-        return 0.0
-    return len(ta & tb) / len(ta | tb)
 
 
 def _is_duplicate_pair(
@@ -36,15 +21,15 @@ def _is_duplicate_pair(
     c2: Candidate,
     norm2: str,
     *,
-    title_similarity: float,
-    token_jaccard: float,
+    title_sim_threshold: float,
+    token_jaccard_threshold: float,
 ) -> bool:
     if c1.canonical_url == c2.canonical_url:
         return True
     if norm1 and norm2:
-        if _token_jaccard(norm1, norm2) >= token_jaccard:
+        if token_jaccard(norm1, norm2) >= token_jaccard_threshold:
             return True
-        if _title_similarity(norm1, norm2) >= title_similarity:
+        if title_similarity(norm1, norm2) >= title_sim_threshold:
             return True
     return False
 
@@ -63,13 +48,18 @@ def _matches_seen(
     seen_urls: set[str],
     seen_norm_titles: list[str],
     *,
-    title_similarity: float,
+    title_sim_threshold: float,
+    token_jaccard_threshold: float,
 ) -> bool:
     if cand.canonical_url in seen_urls:
         return True
     if norm_title:
         for seen_t in seen_norm_titles:
-            if seen_t and _title_similarity(norm_title, seen_t) >= title_similarity:
+            if not seen_t:
+                continue
+            if token_jaccard(norm_title, seen_t) >= token_jaccard_threshold:
+                return True
+            if title_similarity(norm_title, seen_t) >= title_sim_threshold:
                 return True
     return False
 
@@ -179,7 +169,8 @@ def prefilter_and_dedupe(
             norm_t,
             seen_urls,
             seen_norm_titles,
-            title_similarity=title_sim,
+            title_sim_threshold=title_sim,
+            token_jaccard_threshold=token_jacc,
         ):
             dropped_seen += 1
             continue
@@ -208,8 +199,8 @@ def prefilter_and_dedupe(
                 norm_titles[i],
                 window_kept[j],
                 norm_titles[j],
-                title_similarity=title_sim,
-                token_jaccard=token_jacc,
+                title_sim_threshold=title_sim,
+                token_jaccard_threshold=token_jacc,
             ):
                 _union(i, j)
 

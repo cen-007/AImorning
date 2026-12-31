@@ -204,10 +204,10 @@ class TestM2Pipeline(unittest.TestCase):
         self.assertEqual(fake_llm.calls[0]["max_tokens"], 16384)
 
         # 2026-12-26 是周六，周末总量上限 <= 10
-        selected, gh_reserve, meta = select_items(scored, target_date="2026-12-26", settings=settings)
+        selected, reserves, meta = select_items(scored, target_date="2026-12-26", settings=settings)
         self.assertTrue(meta["is_weekend"])
         self.assertLessEqual(len(selected), 10)
-        self.assertGreaterEqual(len(gh_reserve), 1)
+        self.assertGreaterEqual(len(reserves["github"]), 1)
 
     def test_enrich_replaces_stale_github_repo_from_reserve(self) -> None:
         settings = _load_default_settings()
@@ -257,7 +257,14 @@ class TestM2Pipeline(unittest.TestCase):
             if "old/zombie-repo" in u:
                 return httpx.Response(200, json={"pushed_at": "2024-01-01T00:00:00Z"})
             if "fresh/active-repo/readme" in u:
-                return httpx.Response(200, text="# Active\nActively maintained tool with benchmarks.")
+                return httpx.Response(
+                    200,
+                    text=(
+                        "# Active\n\n"
+                        "Actively maintained high-performance developer tool with full architecture overview, "
+                        "installation instructions, and reproducible throughput benchmarks."
+                    ),
+                )
             if "fresh/active-repo" in u:
                 return httpx.Response(200, json={"pushed_at": "2026-12-25T10:00:00Z"})
             return httpx.Response(404)
@@ -384,7 +391,14 @@ class TestM2Pipeline(unittest.TestCase):
             if "github.com/trending" in u:
                 return httpx.Response(200, text=gh_html)
             if "api.github.com/repos/" in u and u.endswith("/readme"):
-                return httpx.Response(200, text="# Repo\nDetailed README with architecture and benchmarks.")
+                return httpx.Response(
+                    200,
+                    text=(
+                        "# Repo\n\n"
+                        "Detailed README with system architecture, quickstart commands, "
+                        "configuration reference, and verified production latency benchmarks."
+                    ),
+                )
             if "api.github.com/repos/" in u:
                 return httpx.Response(200, json={"pushed_at": "2026-12-26T01:00:00Z"})
             return httpx.Response(200, text="<html><body><article>Full web body.</article></body></html>")

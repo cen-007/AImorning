@@ -206,6 +206,34 @@ def project_health(
     }
 
 
+def project_realtime_health(
+    historical_events: Sequence[EventRecord],
+    today_source_events: Sequence[SourceChecked],
+    *,
+    today: str,
+    health_days: int = 7,
+    corrupted_event_lines: int = 0,
+) -> dict[str, Any]:
+    """纯函数：在不提前落盘的前提下合入今日 SourceChecked 事件，生成实时内存健康投影。"""
+    synthetic_today = [
+        EventRecord(
+            event_id=f"mem-{idx}",
+            run_id=f"mem-{today}",
+            date=today,
+            ts=f"{today}T00:00:00+08:00",
+            type=SourceChecked.event_type,
+            event=ev,
+        )
+        for idx, ev in enumerate(today_source_events)
+    ]
+    return project_health(
+        [*historical_events, *synthetic_today],
+        today=today,
+        health_days=health_days,
+        corrupted_event_lines=corrupted_event_lines,
+    )
+
+
 def rebuild_projections(
     events_dir: Path,
     *,

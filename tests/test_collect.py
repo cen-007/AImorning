@@ -169,7 +169,7 @@ class TestCollectAdaptersAndProbe(unittest.TestCase):
                 sleep_fn=_no_sleep,
             )
             self.assertEqual(hf_dates, ["2026-12-26", "2026-12-25"])
-            self.assertEqual(hf_res.fallback_used, "prev_date:2026-12-25")
+            self.assertEqual(hf_res.fallback_used, "lookback:2026-12-25")
             self.assertEqual(len(hf_res.candidates), 2)
             self.assertEqual(hf_res.candidates[0].native_score, 94.0)
             self.assertIsNotNone(hf_res.candidates[0].full_text)
@@ -231,7 +231,14 @@ class TestCollectAdaptersAndProbe(unittest.TestCase):
             if "github.com/trending" in u:
                 return httpx.Response(200, text=trending_html)
             if "api.github.com/repos/deepseek-ai/DeepSeek-V4/readme" in u:
-                return httpx.Response(200, text="# DeepSeek V4\nFull README content with benchmarks and usage.")
+                return httpx.Response(
+                    200,
+                    text=(
+                        "# DeepSeek V4\n\n"
+                        "Full README content with multi-token prediction architecture, "
+                        "FP8 training recipes, long-context evaluation benchmarks, and deployment usage."
+                    ),
+                )
             if "api.github.com/repos/deepseek-ai/DeepSeek-V4" in u:
                 return httpx.Response(200, json={"pushed_at": "2026-12-26T01:00:00Z"})
             return httpx.Response(404)

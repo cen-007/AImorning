@@ -52,8 +52,37 @@ def resolve_email_provider(
     return deliver_cfg.email_provider.strip().lower()
 
 
+def select_pushplus_highlights(
+    report: DigestReport,
+    *,
+    max_items: int = 10,
+) -> list[DigestItem]:
+    """按 AI / 科技 / GitHub 三板块轮转均衡抽取 Top N 精选，保持原板块分组阅读顺序输出。"""
+    if max_items <= 0:
+        return []
+    all_items = report.all_items
+    if len(all_items) <= max_items:
+        return all_items
+
+    pools = (report.ai_items, report.tech_items, report.github_items)
+    picked_ids: set[int] = set()
+    idx = 0
+    while len(picked_ids) < max_items:
+        progressed = False
+        for pool in pools:
+            if idx < len(pool):
+                picked_ids.add(id(pool[idx]))
+                progressed = True
+                if len(picked_ids) >= max_items:
+                    break
+        if not progressed:
+            break
+        idx += 1
+    return [item for item in all_items if id(item) in picked_ids]
+
+
 def build_pushplus_card_markdown(report: DigestReport, *, max_items: int = 10) -> str:
-    """构造免梯子自包含 PushPlus 单条补发卡片：今日速览(3) + Top 10 标题与 why + Pages 链接。"""
+    """构造免梯子自包含 PushPlus 单条补发卡片：今日速览(3) + 三板块均衡 Top 10 + Pages 链接。"""
     lines = [
         f"## AImorning · {report.date}（主邮件失败补发）",
         "",
@@ -68,7 +97,7 @@ def build_pushplus_card_markdown(report: DigestReport, *, max_items: int = 10) -
         lines.append("")
 
     section_labels = {"ai": "AI", "tech": "科技", "github": "GitHub"}
-    top_items: list[DigestItem] = report.all_items[:max_items]
+    top_items: list[DigestItem] = select_pushplus_highlights(report, max_items=max_items)
     if top_items:
         lines.append(f"### 核心精选（Top {len(top_items)}）")
         for idx, item in enumerate(top_items, start=1):

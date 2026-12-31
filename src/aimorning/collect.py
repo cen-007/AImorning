@@ -7,7 +7,7 @@ import os
 import time
 from collections.abc import Callable
 from concurrent.futures import ThreadPoolExecutor
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -176,6 +176,17 @@ def fetch_single_source(
             transport=transport,
         ) as client:
             result = registry.fetch(adapter_name, client, src_dict, ctx)
+            raw_weight = src_dict.get("weight", 1.0)
+            try:
+                cfg_weight = float(raw_weight) if float(raw_weight) > 0.0 else 1.0
+            except (TypeError, ValueError):
+                cfg_weight = 1.0
+            weighted_candidates = [
+                replace(cand, source_weight=cfg_weight)
+                if cand.source_weight != cfg_weight
+                else cand
+                for cand in result.candidates
+            ]
 
             latency_ms = int((time.monotonic() - t0) * 1000)
             stale = _is_stale(
@@ -185,8 +196,8 @@ def fetch_single_source(
             )
 
             enrich_samples: list[dict[str, Any]] = []
-            if probe_enrich > 0 and result.candidates:
-                for cand in result.candidates[:probe_enrich]:
+            if probe_enrich > 0 and weighted_candidates:
+                for cand in weighted_candidates[:probe_enrich]:
                     enrich_samples.append(
                         probe_enrich_candidate(
                             client,
@@ -210,11 +221,11 @@ def fetch_single_source(
                 enabled=bool(src_dict.get("enabled", False)),
                 ok=True,
                 latency_ms=latency_ms,
-                candidates_count=len(result.candidates),
+                candidates_count=len(weighted_candidates),
                 stale=stale,
                 newest_item_at=result.newest_item_at,
                 fallback_used=result.fallback_used,
-                candidates=result.candidates,
+                candidates=weighted_candidates,
                 enrich_samples=enrich_samples,
             )
     except Exception as exc:

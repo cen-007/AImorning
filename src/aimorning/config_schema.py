@@ -331,6 +331,8 @@ class SelectConfig(_StrictModel):
     min_final_score: float = Field(default=3.0, ge=0.0, le=5.0)
     min_importance: float = Field(default=3.0, ge=0.0, le=5.0)
     t4_max_per_day: int = Field(default=2, ge=0, le=10)
+    per_source_max_weekday: int = Field(default=3, ge=1, le=20)
+    per_source_max_weekend: int = Field(default=2, ge=1, le=20)
     supplement_tiers: tuple[Literal["T1", "T2", "T3", "T4"], ...] = ("T2", "T3")
     first_handedness_target: float = Field(default=0.60, ge=0.0, le=1.0)
     weekday: WeekdayQuotaConfig = Field(default_factory=WeekdayQuotaConfig)

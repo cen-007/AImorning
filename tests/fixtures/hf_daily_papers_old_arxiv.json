@@ -1,0 +1,24 @@
+[
+  {
+    "publishedAt": "2026-12-23T15:20:00.000Z",
+    "submittedOnDailyAt": "2026-12-28T00:40:00.000Z",
+    "paper": {
+      "id": "2612.09001",
+      "publishedAt": "2026-12-23T15:20:00.000Z",
+      "title": "Sub-Quadratic Speculative Decoding for Long-Horizon Reasoning",
+      "upvotes": 118,
+      "summary": "We introduce a tree-verified speculative decoding kernel that cuts end-to-end latency by 2.7x on 128K reasoning traces without degrading pass@1 accuracy."
+    }
+  },
+  {
+    "publishedAt": "2026-12-22T17:55:00.000Z",
+    "paper": {
+      "id": "2612.09002",
+      "publishedAt": "2026-12-22T17:55:00.000Z",
+      "submittedOnDailyAt": "2026-12-25T21:10:00.000Z",
+      "title": "Zero-Overhead FP8 Activation Checkpointing in Distributed Training",
+      "upvotes": 86,
+      "summary": "An activation checkpointing schedule that overlaps FP8 quantization with all-gather communication across 256-GPU clusters."
+    }
+  }
+]
