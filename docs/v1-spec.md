@@ -1,8 +1,11 @@
-# AImorning v1 规格（v1.1 修订版）
+> [!WARNING]
+> 本文档为 v1.0/v1.1 历史设计档案；配置结构已升级至 v2 四段式 Schema（`src/aimorning/config_schema.py`），状态管理已升级为强类型 Event Sourcing（`src/aimorning/event_store.py`），模板已解耦为 `templates/email.html.j2` + `templates/site/`。后续开发严禁照抄本文档中的旧配置键与文件路径。
+
+# AImorning v1 规格（v1.1 修订版 · 历史档案）
 
 - 版本：v1.1（基于 v1.0 冻结版做第二轮调研与痛点修订）
 - 原冻结日期：2026-12-22；v1.1 修订日期：2026-12-23（Asia/Shanghai）
-- 状态：v1.1 已定稿，等待按敏捷节奏实现
+- 状态：历史设计档案（产品核心定位与配额目标保留；现行配置/事件/架构以 `README.md`、`src/aimorning/config_schema.py`、ADR-0003 与 ADR-0004 为准）
 - 项目路径：`E:\project\AImorning`
 - 仓库：`AImorning`（public；启用 GitHub Pages）
 - 决策来源：2026-12-22 初版冻结 + 2026-12-23 第二轮实证调研与方案改进拍板

@@ -1,128 +1,75 @@
-# AImorning v1.1 候选信源
+# AImorning 候选信源矩阵与云端实测档案
 
-- 状态：v1.1 重构清单（2026-12-23 第二轮调研更新），**待在 GitHub Actions runner 实测验证**后写入 `config/sources.yaml` 并标记 `enabled: true`。
-- 修订要点：
-  1. **补齐「科技创新」板块供给**：Ars Technica / The Verge 从 `/ai/` 放宽到全站；MIT Technology Review、IEEE Spectrum、Nature News / Quanta Magazine 提拔为核心源；
-  2. **接入人工焦点雷达**：新增 Techmeme 官方 RSS 作为 AI + 科技交叉验证雷达（依然回溯原文链接）；
-  3. **移除云机房必挂源**：移除匿名 JSON/RSS 在 GitHub Actions 上均 403 的 Reddit，改用免鉴权的 **Lobsters** + HN（含 Show HN）；Anthropic / Meta AI 因无官方原生 RSS 移入备选池，其重大动态通过 Techmeme / T2 / HN 捕获后回溯官网原文；
-  4. **区分日更主力与周更补充**：The Batch / Import AI 调为周更补充源（进 48h 窗，不占日更稳定产出分母）；
-  5. **敏捷分批验证**：先用标有 `★ 首批` 的 **8 个最稳源** 跑通第一份真实样刊，再补齐其余核心源。
-- 通用限制：优先官方原生 RSS/公开 API；无登录墙；单源单次抓取 ≤15 秒；不绕过付费墙；不接 X/Twitter。
+- **当前状态（2027-01-01）**：`config/sources.yaml` 共登记 **19 个信源**——其中 **首批 8 个核心源（`batch: 1`）已在 GitHub Actions 实测通过并正式启用（`enabled: true`）**；**第二批 8 个核心源（`batch: 2`）**已写入配置保持 `enabled: false`，待 `V2-S0` 云端探针实测达标后启用；另有 **3 个备选源（`batch: 2`）**默认关闭按需启用。
+- **核心选源准则**：
+  1. **云端实测准入铁律**：所有信源必须在 GitHub Actions runner（Azure 云 IP）真实网络环境下经 `probe-sources.yml` 验证通过（无 403/Cloudflare/付费墙阻断，单源抓取 ≤15 秒）后，方可置为 `enabled: true` 并回填 `verified_at`；
+  2. **三板块均衡与权威度权重**：`weight`（`0.80–1.00`）作为过线候选 `ranking_score` 的温和权威度因子，协助 T1/T2 压制高频社区源；非 GitHub 单源受工作日 `3` 条 / 周末 `2` 条硬上限约束；
+  3. **新鲜度与健康体检**：每个源配置 `expected_max_stale_days`，配合内存态实时健康投影检测 HTTP 200 但长期停更的“假活”节点（连续 3 天失败或连续 7 天零产出自动在早报末尾告警）。
 
-## 1. 核心候选（15 源，三板块均衡）
+---
 
-| # | 源 | 敏捷批次 | 主板块 | 层级 | 核验入口（待 Actions 实测） | 访问方式 | 说明 |
-|---|---|---|---|---|---|---|---|
-| 1 | OpenAI News | ★ 首批 | AI | T1 | `https://openai.com/news/rss.xml` | 官方 RSS | 一手发布；官方原生 XML feed |
-| 2 | Google DeepMind Blog | ★ 首批 | AI | T1 | `https://deepmind.google/blog/rss.xml` | 官方 RSS | 一手研究/模型发布 |
-| 3 | Hugging Face Blog | ★ 首批 | AI | T1 | `https://huggingface.co/blog/feed.xml` | 官方 RSS | 模型/开源工具/生态一手内容 |
-| 4 | Google Research Blog（或 NVIDIA AI Blog） | 第二批 | AI / 科技 | T1 | `https://research.google/blog/rss/` / `https://blogs.nvidia.com/blog/category/deep-learning/feed/` | 官方 RSS | 补足无 RSS 实验室的一手稳定供给 |
-| 5 | Nature News | 第二批 | 科技创新 | T1 | `https://www.nature.com/nature.rss` | 官方 RSS | 前沿科学突破一手报道（生物/能源/材料/物理等） |
-| 6 | Simon Willison's Weblog | 第二批 | AI | T2 | `https://simonwillison.net/atom/everything/` | 官方 Atom | 高频 LLM 工程实践与深度评测 |
-| 7 | Ars Technica（全站） | ★ 首批 | AI + 科技 | T2 | `https://feeds.arstechnica.com/arstechnica/index` | 官方 RSS | **已放宽至全站**：硬件、航天、科学、安全与 AI |
-| 8 | The Verge（总榜） | 第二批 | AI + 科技 | T2 | `https://www.theverge.com/rss/index.xml` | 官方 RSS | **已放宽至总榜**：科技产品、消费电子与产业动态 |
-| 9 | MIT Technology Review | ★ 首批 | 科技创新 + AI | T2 | `https://www.technologyreview.com/feed/` | 官方 RSS | 硬科技、生物技术、芯片与 AI 原创深度报道 |
-| 10 | IEEE Spectrum | 第二批 | 科技创新 | T2 | `https://spectrum.ieee.org/feeds/feed.rss` | 官方 RSS | 机器人、半导体、能源与硬核工程 |
-| 11 | Quanta Magazine | 第二批 | 科技创新 | T2 | `https://www.quantamagazine.org/feed/` | 官方 RSS | 数学、物理、计算机与生命科学深度科普 |
-| 12 | Techmeme | 第二批 | AI + 科技雷达 | T2 | `https://www.techmeme.com/feed.xml` | 官方 RSS | **硅谷人工精选焦点雷达**；用于交叉验证与防漏重大发布（仍回溯原文） |
-| 13 | Hacker News（含 Show HN） | ★ 首批 | 综合社区 | T3 | `https://hn.algolia.com/api/v1/search` | Algolia JSON API | 取当日 top 30 或 points ≥100；覆盖 AI 与工程科技 |
-| 14 | Lobsters | 第二批 | 综合社区 | T3 | `https://lobste.rs/rss` | 官方 RSS | 高信噪比开发者社区；免鉴权，替代匿名 403 的 Reddit |
-| 15 | Hugging Face Daily Papers | ★ 首批 | AI 论文 | T3 | `https://huggingface.co/api/daily_papers` | 官方公开 JSON API | 取当日 upvotes 前 20；原生返回 abstract 与关联 GitHub 仓库 |
-| 16 | GitHub Trending + OSS Insight / Search API | ★ 首批 | GitHub | T3 | `https://github.com/trending` + OSS Insight / GitHub Search API | HTML + REST API 兜底 | 日榜 top 10 + 周榜 top 10；Enrich 阶段用 GitHub API 查 README 与 `pushed_at` |
+## 1. `config/sources.yaml` 全量 19 源对照总表
 
-> 注：以上共 16 条目（其中 #1–#15 为资讯/论文源，#16 为 GitHub 专项源），首批标 `★` 的 8 个源即可覆盖 AI + 科技创新 + GitHub 完整三板块，优先跑出第一份真实样刊。
+### 1.1 首批已启用核心源（`batch: 1` · 8 源全部 `enabled: true`）
 
-## 2. 周更补充源 & 备选池
+| # | `id` | 名称 | 层级 | `weight` | `section` / `profile` | `adapter` | `max_candidates` | 停更阈值 | 状态与 `verified_at` |
+|---|---|---|---|---:|---|---|---:|---:|---|
+| 1 | `openai_news` | OpenAI News | T1 | `1.00` | `ai` / `ai-news` | `rss` | 5 | 14 天 | **已启用**（`2026-12-26`） |
+| 2 | `deepmind_blog` | Google DeepMind Blog | T1 | `1.00` | `ai` / `ai-news` | `rss` | 5 | 14 天 | **已启用**（`2026-12-26`） |
+| 3 | `huggingface_blog` | Hugging Face Blog | T1 | `1.00` | `ai` / `ai-news` | `rss` | 5 | 10 天 | **已启用**（`2026-12-26`） |
+| 4 | `ars_technica` | Ars Technica（全站） | T2 | `0.90` | `mixed`（动态路由） | `rss` | 5 | 3 天 | **已启用**（`2026-12-26`） |
+| 5 | `mit_tech_review` | MIT Technology Review | T2 | `0.95` | `mixed`（动态路由） | `rss` | 5 | 5 天 | **已启用**（`2026-12-26`） |
+| 6 | `hacker_news` | Hacker News（含 Show HN） | T3 | `0.85` | `mixed`（动态路由） | `hn_algolia` | 10 | 2 天 | **已启用**（`2026-12-26`） |
+| 7 | `hf_daily_papers` | Hugging Face Daily Papers | T3 | `0.85` | `ai` / `ai-news` | `hf_daily_papers` | 8 | 4 天 | **已启用**（`2026-12-26`，支持跨周末 3 日回退与 `listed_at` 锚点） |
+| 8 | `github_trending` | GitHub Trending | T3 | `0.90` | `github` / `github-repo` | `github_trending` | 16 | 2 天 | **已启用**（`2026-12-26`，日榜 10 + 周榜 10 交替编排 + Search API 兜底） |
 
-### 周更补充源（进 48h 窗口，不占日更稳定产出分母）
+### 1.2 第二批待探针核心源（`batch: 2` · 8 源待 `V2-S0` 云端实测后启用）
 
-| 源 | 层级 | 入口 | 备注 |
-|---|---|---|---|
-| The Batch | T2 | `https://www.deeplearning.ai/the-batch/` | 吴恩达团队周报，有更新时作信号参考 |
-| Import AI | T2 | `https://importai.substack.com/feed` | Jack Clark 周报，研究与政策深度分析 |
+| # | `id` | 名称 | 层级 | `weight` | `section` / `profile` | `adapter` | `max_candidates` | 停更阈值 | 核验入口与定位说明 |
+|---|---|---|---|---:|---|---|---:|---:|---|
+| 9 | `google_research` | Google Research Blog | T1 | `0.95` | `mixed`（动态路由） | `rss` | 5 | 14 天 | `https://research.google/blog/rss/` · 补足算法与系统科学一手发布 |
+| 10 | `nature_news` | Nature News | T1 | `0.95` | `tech` / `tech-deep` | `rss` | 5 | 7 天 | `https://www.nature.com/nature.rss` · 前沿科学突破一手报道（生物/材料/能源/物理） |
+| 11 | `simon_willison` | Simon Willison's Weblog | T2 | `0.95` | `ai` / `ai-news` | `rss` | 5 | 7 天 | `https://simonwillison.net/atom/everything/` · 高信噪比 LLM 工程实践与实测 |
+| 12 | `the_verge` | The Verge（总榜） | T2 | `0.85` | `mixed`（动态路由） | `rss` | 5 | 3 天 | `https://www.theverge.com/rss/index.xml` · 科技产品与产业动态（导购由 `score.md` 过滤） |
+| 13 | `ieee_spectrum` | IEEE Spectrum | T2 | `0.90` | `tech` / `tech-deep` | `rss` | 5 | 7 天 | `https://spectrum.ieee.org/feeds/feed.rss` · 半导体、机器人、能源与硬核工程 |
+| 14 | `quanta_magazine` | Quanta Magazine | T2 | `0.90` | `tech` / `tech-deep` | `rss` | 5 | 10 天 | `https://www.quantamagazine.org/feed/` · 数学、物理、计算机与生命科学深度报道 |
+| 15 | `techmeme` | Techmeme | T2 | `0.95` | `mixed`（动态路由） | `rss` | 10 | 2 天 | `https://www.techmeme.com/feed.xml` · 硅谷人工精选焦点雷达（辅助交叉发现） |
+| 16 | `lobsters` | Lobsters | T3 | `0.85` | `mixed`（动态路由） | `rss` | 5 | 3 天 | `https://lobste.rs/rss` · 高信噪比系统/编程社区，免鉴权替代匿名 403 的 Reddit |
 
-### T1 官方一手（备选 / 无官方 RSS）
+### 1.3 已入配置备选源（`batch: 2` · 3 源默认 `enabled: false`，按需人工启用）
 
-| 源 | 入口 | 备注 |
-|---|---|---|
-| Anthropic News | `https://www.anthropic.com/news` | 经核验无官方原生 RSS；重大发布由 Techmeme / T2 / HN 捕获后回溯官网链接，必要时再评社区镜像 |
-| Meta AI Blog | `https://ai.meta.com/blog/` | 经核验无官方原生 RSS 且反爬严；同上处理 |
-| Microsoft Research Blog | `https://www.microsoft.com/en-us/research/blog/` | 研究报告 |
-| Microsoft AI Blog | `https://blogs.microsoft.com/ai/` | 产品/合作发布 |
-| Apple Machine Learning Research | `https://machinelearning.apple.com/` | 苹果 ML 论文与模型 |
-| DeepSeek News | `https://api-docs.deepseek.com/news/` | 国内实验室一手；需验证入口 |
-| 通义千问 / 月之暗面 / 智谱 / MiniMax 官方博客或新闻页 | 待逐项确认 | 中国 AI 一手发布；入口易变动，需验证 |
-| Stanford HAI / Epoch AI / METR | 各自官网报告页 | 低频但高价值研究报告，出现时优先 |
+| # | `id` | 名称 | 层级 | `weight` | `section` / `profile` | 入口 URL | 说明 |
+|---|---|---|---|---:|---|---|---|
+| 17 | `nvidia_ai_blog` | NVIDIA AI Blog | T1 | `0.90` | `ai` / `ai-news` | `https://blogs.nvidia.com/blog/category/deep-learning/feed/` | GPU 推理生态与深度学习一手补充 |
+| 18 | `techcrunch` | TechCrunch | T2 | `0.80` | `mixed` | `https://techcrunch.com/feed/` | 创业与投融资动态，噪音偏高默认关闭 |
+| 19 | `wired` | Wired | T2 | `0.80` | `tech` / `tech-deep` | `https://www.wired.com/feed/rss` | 综合科技文化，默认关闭做备选替补 |
 
-### T2 分析 / 英文科技媒体（备选）
+---
 
-| 源 | 入口 | 备注 |
-|---|---|---|
-| Latent Space | `https://www.latent.space/feed` | AI 工程师访谈与工程分析 |
-| Interconnects | `https://www.interconnects.ai/feed` | 模型生态与政策分析 |
-| TechCrunch | `https://techcrunch.com/feed/` | 融资/创业/产品 |
-| Wired | `https://www.wired.com/feed/rss` | 科技与社会；需筛 AI/创新相关 |
-| The Decoder | `https://the-decoder.com/feed/` | 模型与产品快讯 |
+## 2. 未入 `sources.yaml` 的观察池与长期规划
 
-### T3 其他信号（备选）
+- **无官方原生 RSS 的头部实验室**（Anthropic News、Meta AI Blog、DeepSeek News 等）：不写脆弱网页爬虫硬抓，其重大发布通过 `techmeme` / `hacker_news` / T2 科技媒体捕获并经跨桶归并保留最优链接；
+- **周更深度通讯**（The Batch、Import AI、Latent Space、Interconnects）：后续视 `batch=2` 启用后的日常供给饱和度按需评估；
+- **T4 中文补漏**（机器之心、量子位、极客早知道等）：默认不启用，全局受 `t4_max_per_day: 2` 硬顶约束；
+- **T5 创作者周刊**（`ruanyf/weekly`、HelloGitHub、B 站科技早报创作者等）：待日常 16 源完全免盯盘后，通过 `SourceAdapterRegistry` 扩展专用适配器接入。
 
-| 源 | 入口 | 备注 |
-|---|---|---|
-| Product Hunt | `https://www.producthunt.com/` | 产品发布；API 需 token |
-| Reddit（r/LocalLLaMA / r/MachineLearning） | `https://oauth.reddit.com/` | **仅 OAuth2 可用**；v1.1 已决策不接入，改由 Lobsters + HN 替代 |
-| Trendshift | `https://trendshift.io/` | 开源热度参考 |
+---
 
-## 3. T4 中文补漏（默认关闭 / 低权重）
+## 3. GitHub Actions 云端实测记录
 
-| 源 | 入口 | v1 策略 |
-|---|---|---|
-| 机器之心 | https://www.jiqizhixin.com/ | 默认关闭；仅在当天英文源缺少中国本地重大事件时人工或规则启用 |
-| 量子位 | https://www.qbitai.com/ | 同上 |
-| 极客早知道 | https://w.geekpark.net/column/74 | 同上；偏科技综合 |
-| 36氪 AI | https://36kr.com/information/AI/ | 同上；商业/融资 |
-| 新智元 | 公众号/官网入口待核 | 默认关闭 |
+### 3.1 首批 8 源实测与线上迭代记录（`batch=1`）
 
-T4 总量：每天 0–2 条；必须标 `中文补漏`；不得用中文二手稿替代可获得的官方链接。
+| 日期 | 源 ID | 运行环境 | 适配器 | 结果 | 耗时 | 候选数 | Enrich 与线上运行复盘结论 | 当前状态 |
+|---|---|---|---|---|---:|---:|---|---|
+| 2026-12-26 | `openai_news` | GitHub Actions | `rss` | 1/1 OK | 728ms | 0 | 圣诞假期无新帖，`stale=false`，直连无 CF 拦截 | **已启用** |
+| 2026-12-26 | `deepmind_blog` | GitHub Actions | `rss` | 1/1 OK | 254ms | 0 | 假期无新帖，`stale=false`，直连秒通 | **已启用** |
+| 2026-12-26 | `huggingface_blog` | GitHub Actions | `rss` | 1/1 OK | 169ms | 0 | 假期无新帖，`stale=false`，直连秒通 | **已启用** |
+| 2026-12-26 | `ars_technica` | GitHub Actions | `rss` | 1/1 OK | 232ms | 5 | `trafilatura` 抽取 2000+ 字干净；消费导购已在 `score.md` 低分过滤 | **已启用** |
+| 2026-12-26 | `mit_tech_review` | GitHub Actions | `rss` | 1/1 OK | 207ms | 2 | `trafilatura` 抽取 ~3000 字完整正文，未触发付费墙阻断 | **已启用** |
+| 2026-12-26 | `hacker_news` | GitHub Actions | `hn_algolia` | 1/1 OK | 740ms | 10 | 站内帖走 `api_story_text`；JS 反爬短页与 Reddit/X 空壳外链已接入候补替换（Round 1 B2） | **已启用** |
+| 2026-12-26 | `hf_daily_papers` | GitHub Actions | `hf_daily_papers` | 1/1 OK | 262ms | 8 | `api_abstract` 零请求拿摘要；Round 1 B1 已修复跨周末 3 日回退与旧 arXiv 时间戳误判 | **已启用** |
+| 2026-12-26 | `github_trending` | GitHub Actions | `github_trending` | 1/1 OK | 1415ms | 16 | Round 1 B2/B4 已升级为日/周榜交替编排（上限 16）并拦截 404/`<120` 字空壳 README | **已启用** |
 
-## 4. T5 创作者（v2，不在 v1 实现）
+### 3.2 第二批核心源待办实测（`batch=2` · `V2-S0`）
 
-- B 站 UP 主：橘鸦Juya（AI 早报）、玄离199 等；最终名单待用户提供。
-- GitHub 创作者刊物/站点：`ruanyf/weekly`、HelloGitHub、GitHubDaily、歸藏、宝玉等；入口逐个验证。
-- v2 先做适配器接口与配置位，名单未定前不启用。
-
-## 5. 敏捷验证方法（v1.1）
-
-不再先空跑 7 天采集再写业务代码，改为两阶段实测：
-
-1. **阶段 A（首批 8 源快速验证）**：先对 8 个 `★ 首批` 源执行 `python -m aimorning collect` 并跑出第一份真实 `--dry-run` 样刊，确认抓取质量与三板块可读性；
-2. **阶段 B（GitHub Actions 实测补全）**：接入其余核心源并在 GitHub Actions runner 实际运行验证（规避本地网络通、云机房 IP 被拦的问题），运行后由 `state/health.json` 自动持续统计 7 日健康度：
-   - 能稳定拿到标题、链接、发布时间（GitHub 榜单使用上榜检测时间/`pushed_at`）、摘要线索；
-   - 抓取成功率 ≥80%、平均延迟 ≤15 秒、无登录墙/反爬；
-   - 连续 3 天失败或 7 天 0 产出时，早报底部健康条自动标黄提示。
-
-### 验证记录（GitHub Actions 实测）
-
-| 日期 | 源 | 运行环境 | 适配器 | 成功/尝试 | 平均耗时 | 日候选数 | 问题 / Enrich 抽样观察 | 结论（启用/备选/淘汰） |
-|---|---|---|---|---|---|---|---|---|
-| 2026-12-26 | `openai_news` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 728ms | 0 | 圣诞+周六淡季（最新 12-23），`Stale=否`，无 403/CF 拦截 | 达标，待启用 |
-| 2026-12-26 | `deepmind_blog` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 254ms | 0 | 圣诞+周六淡季（最新 12-22），`Stale=否`，直连秒通 | 达标，待启用 |
-| 2026-12-26 | `huggingface_blog` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 169ms | 0 | 圣诞+周六淡季（最新 12-22），`Stale=否`，直连秒通 | 达标，待启用 |
-| 2026-12-26 | `ars_technica` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 232ms | 5 | `trafilatura` 2030/2573 字正文干净；全站含消费导购/影视文，需在 `score.md` 过滤 | 达标，待启用 |
-| 2026-12-26 | `mit_tech_review` | GitHub Actions (ubuntu-latest) | `rss` | 1/1 | 207ms | 2 | `trafilatura` 2999/3000 字正文干净，未撞付费墙拦截 | 达标，待启用 |
-| 2026-12-26 | `hacker_news` | GitHub Actions (ubuntu-latest) | `hn_algolia` | 1/1 | 740ms | 10 | **抓出 2 个 Enrich 坏样本**：① 外链命中 `JavaScript is disabled` 假成功页（293 字）；② `Tell HN` 站内帖混入 HN 导航栏噪音（需优先用 Algolia `story_text`） | 达标，修坏样本后启用 |
-| 2026-12-26 | `hf_daily_papers` | GitHub Actions (ubuntu-latest) | `hf_daily_papers` | 1/1 | 262ms | 8 | 自动回退前日 `2026-12-25`；`api_abstract` 0ms 拿 1091/1764 字完整摘要 | 达标，待启用 |
-| 2026-12-26 | `github_trending` | GitHub Actions (ubuntu-latest) | `github_trending` | 1/1 | 1415ms | 10 | 直连成功未回退；`github_readme_api` 463–493ms 稳拿 3000 字 README | 达标，待启用 |
-
-## 6. 启用与淘汰
-
-- 达标：写入 `config/sources.yaml`，设 `enabled: true`、`tier`、`weight`、`adapter`、`max_candidates`。
-- 不达标：保留在备选池；连续 3 天失败或需要登录/付费墙的源标 `disabled`（并在早报底部健康条标黄提醒）。
-- 核心源保持在 15 个左右；每新增一个源就记录理由，避免无边界扩源。
-
-## 7. 参考来源
-
-- InBrief：https://github.com/frankzch/ai-news-brief（三层信源结构、LLM 过滤/打分/去重）
-- agents-watch：https://github.com/Bigwuking/agents-watch（GitHub Actions 每日 08:00 CST，多源双语日报）
-- ai-source-map：https://github.com/hjxccc/ai-source-map（165 个 AI 一手信源）
-- GitHub Trending 可靠性讨论：https://github.com/orgs/community/discussions/180801
-- Trendshift：https://trendshift.io/
+执行 `.github/workflows/probe-sources.yml`（`batch=2, probe_enrich=2`）后，将实测结果追加至此表；遇到反爬或异常格式先脱敏落入 `tests/fixtures/` 建立回归单测，达标源在 `feat/batch2-sources` 分支置 `enabled: true` 并回填 `verified_at`。
