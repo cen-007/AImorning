@@ -1,4 +1,4 @@
-"""通用 OpenAI 兼容（OpenCode Go / DeepSeek 等）结构化 JSON 客户端、边界校验解析器与探针 B 编排。"""
+"""主流水线 LLM 凭据解析、Prompt 构建与严格结构化 JSON 边界解析器。"""
 
 from __future__ import annotations
 
@@ -7,36 +7,42 @@ import logging
 import math
 import os
 import re
-import time
-from collections.abc import Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import Any
 
-import httpx
-
-from aimorning.collect import probe_enrich_candidate
-from aimorning.config_schema import LLMConfig, WriteGuardrailsConfig, load_app_config
-from aimorning.http import create_http_client
-from aimorning.llm_router import (
-    LLMCallResult,
-    LLMClient,
-    LLMRouter,
-    ProviderUnavailableError,
-)
-from aimorning.models import Candidate, ScoredItem, Section, _filter_known_fields
-from aimorning.state import atomic_write_json
+from aimorning.config_schema import LLMConfig
+from aimorning.llm_router import LLMCallResult, LLMClient
+from aimorning.models import Candidate, ScoredItem, Section
 
 logger = logging.getLogger(__name__)
 
+__all__ = [
+    "DEFAULT_BASE_URL",
+    "DEFAULT_MODEL",
+    "LLMCallResult",
+    "LLMClient",
+    "build_score_user_prompt",
+    "build_write_user_prompt",
+    "extract_json_object",
+    "load_prompt",
+    "parse_score_response",
+    "parse_strict_score",
+    "parse_write_response",
+    "recompute_cluster_stats",
+    "resolve_llm_api_key",
+    "resolve_llm_base_url",
+    "resolve_llm_model",
+]
+
 _FENCE_RE = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _PROMPTS_DIR = Path(__file__).resolve().parent / "prompts"
-
 
 DEFAULT_BASE_URL = "https://opencode.ai/zen/go/v1"
 DEFAULT_MODEL = "deepseek-v4.1-flash"
 
 
-def resolve_llm_api_key(env: dict[str, str] | None = None) -> str | None:
+def resolve_llm_api_key(env: Mapping[str, str] | None = None) -> str | None:
     """解析 LLM API Key：优先 LLM_API_KEY，兼容回退 DEEPSEEK_API_KEY。"""
     source = env if env is not None else os.environ
     for key in ("LLM_API_KEY", "DEEPSEEK_API_KEY"):
@@ -50,7 +56,7 @@ def resolve_llm_base_url(
     llm_cfg: LLMConfig,
     *,
     override: str | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """解析首位 Provider base_url：CLI --base-url > 环境变量 LLM_BASE_URL > settings.yaml > 默认值。"""
     if override and override.strip():
@@ -66,7 +72,7 @@ def resolve_llm_model(
     llm_cfg: LLMConfig,
     *,
     override: str | None = None,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
 ) -> str:
     """解析首位 Provider 模型 ID：CLI --model > 环境变量 LLM_MODEL > settings.yaml > 默认值。"""
     if override and override.strip():
@@ -111,7 +117,16 @@ def parse_strict_score(value: Any) -> float | None:
         num = float(value)
     elif isinstance(value, str):
         cleaned = value.strip()
-        if not cleaned or cleaned.lower() in ("nan", "inf", "+inf", "-inf", "true", "false", "null", "none"):
+        if not cleaned or cleaned.lower() in (
+            "nan",
+            "inf",
+            "+inf",
+            "-inf",
+            "true",
+            "false",
+            "null",
+            "none",
+        ):
             return None
         try:
             num = float(cleaned)
@@ -132,7 +147,9 @@ def recompute_cluster_stats(scored: Sequence[ScoredItem]) -> tuple[dict[str, int
         if not item.parse_failed:
             cluster_sources.setdefault(item.event_cluster, set()).add(item.candidate.source_id)
     for item in scored:
-        item.resonance_count = len(cluster_sources.get(item.event_cluster, {item.candidate.source_id}))
+        item.resonance_count = len(
+            cluster_sources.get(item.event_cluster, {item.candidate.source_id})
+        )
 
     section_counts = {"ai": 0, "tech": 0, "github": 0}
     for item in scored:
@@ -201,7 +218,11 @@ def parse_score_response(
             profile_id = resolved_profile.id
         else:
             raw_pid = str(row.get("profile_id") or "").strip().lower()
-            if profiles and raw_pid in profiles and (cand.section_hint != "github" or profiles[raw_pid].section == "github"):
+            if (
+                profiles
+                and raw_pid in profiles
+                and (cand.section_hint != "github" or profiles[raw_pid].section == "github")
+            ):
                 resolved_profile = profiles[raw_pid]
                 section = resolved_profile.section
                 profile_id = resolved_profile.id
@@ -230,7 +251,6 @@ def parse_score_response(
         )
 
     section_counts, unique_clusters, multi_source_clusters = recompute_cluster_stats(scored)
-
     scored.sort(
         key=lambda s: (
             not s.parse_failed and s.final_score is not None,
@@ -240,9 +260,10 @@ def parse_score_response(
         reverse=True,
     )
     missing_ids = [c.id for c in candidates if c.id not in seen_ids]
-
     input_count = len(candidates)
-    valid_count = sum(1 for item in scored if not item.parse_failed and item.final_score is not None)
+    valid_count = sum(
+        1 for item in scored if not item.parse_failed and item.final_score is not None
+    )
     stats = {
         "input_count": input_count,
         "returned_count": len(scored),
@@ -378,448 +399,3 @@ def build_write_user_prompt(
     return "以下是已补全正文/摘要的入围条目，请严格按写作红线输出 JSON：\n\n" + json.dumps(
         body, ensure_ascii=False, indent=2
     )
-
-
-_build_score_user_prompt = build_score_user_prompt
-_build_write_user_prompt = build_write_user_prompt
-
-
-def _pick_probe_write_subset(scored: Sequence[ScoredItem], top_n: int) -> list[ScoredItem]:
-    """在探针 B 写作阶段挑出跨板块均衡的 Top N 去重条目（同簇只取最高分）。"""
-    deduped: list[ScoredItem] = []
-    seen_clusters: set[str] = set()
-    for s in scored:
-        if s.event_cluster in seen_clusters:
-            continue
-        seen_clusters.add(s.event_cluster)
-        deduped.append(s)
-
-    by_sec: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
-    for s in deduped:
-        by_sec[s.section].append(s)
-
-    picked: list[ScoredItem] = []
-    picked_ids: set[str] = set()
-    # 先每板块轮转各取最多 4 条，确保三板块都在写作对比样本中
-    for idx in range(top_n):
-        for sec in ("ai", "tech", "github"):
-            bucket = by_sec[sec]
-            if idx < len(bucket) and len(picked) < top_n:
-                item = bucket[idx]
-                if item.candidate.id not in picked_ids:
-                    picked.append(item)
-                    picked_ids.add(item.candidate.id)
-        if len(picked) >= top_n:
-            break
-    return picked
-
-
-def _load_candidates_file(path: Path) -> list[Candidate]:
-    raw = json.loads(path.read_text(encoding="utf-8"))
-    rows = raw.get("candidates", []) if isinstance(raw, dict) else raw
-    candidates: list[Candidate] = []
-    for row in rows:
-        if isinstance(row, dict):
-            candidates.append(Candidate(**_filter_known_fields(Candidate, row)))
-    return candidates
-
-
-def _run_write_single(
-    client: LLMClient,
-    *,
-    model: str,
-    write_prompt: str,
-    selected: Sequence[ScoredItem],
-    temperature: float,
-    max_tokens: int,
-    guardrails: WriteGuardrailsConfig,
-) -> dict[str, Any]:
-    brief_ids = [s.candidate.id for s in selected[:3]]
-    user_prompt = build_write_user_prompt(selected, brief_ids=brief_ids, include_trend=True)
-    try:
-        call = client.complete_json(
-            model=model,
-            system_prompt=write_prompt,
-            user_prompt=user_prompt,
-            temperature=temperature,
-            max_tokens=max_tokens,
-        )
-        parsed_json = extract_json_object(call.content)
-        result, stats = parse_write_response(
-            parsed_json,
-            [s.candidate.id for s in selected],
-            summary_min_chars=guardrails.summary_min_chars,
-            summary_max_chars=guardrails.summary_max_chars,
-            why_max_chars=guardrails.why_max_chars,
-        )
-        return {
-            "mode": "single",
-            "ok": True,
-            "calls": 1,
-            "finish_reasons": [call.finish_reason],
-            "latency_ms": call.latency_ms,
-            "prompt_tokens": call.prompt_tokens,
-            "completion_tokens": call.completion_tokens,
-            "stats": stats,
-            "result": result,
-            "error": None,
-        }
-    except Exception as exc:
-        return {
-            "mode": "single",
-            "ok": False,
-            "calls": 1,
-            "finish_reasons": [],
-            "latency_ms": 0,
-            "prompt_tokens": 0,
-            "completion_tokens": 0,
-            "stats": {},
-            "result": {},
-            "error": str(exc),
-        }
-
-
-def _run_write_by_section(
-    client: LLMClient,
-    *,
-    model: str,
-    write_prompt: str,
-    selected: Sequence[ScoredItem],
-    temperature: float,
-    guardrails: WriteGuardrailsConfig,
-) -> dict[str, Any]:
-    grouped: dict[Section, list[ScoredItem]] = {"ai": [], "tech": [], "github": []}
-    for s in selected:
-        grouped[s.section].append(s)
-
-    total_latency = 0
-    total_prompt_tokens = 0
-    total_completion_tokens = 0
-    finish_reasons: list[str] = []
-    merged_items: list[dict[str, str]] = []
-    merged_brief: list[dict[str, str]] = []
-    errors: list[str] = []
-    calls = 0
-
-    for sec in ("ai", "tech", "github"):
-        bucket = grouped[sec]
-        if not bucket:
-            continue
-        calls += 1
-        user_prompt = build_write_user_prompt(
-            bucket,
-            brief_ids=[bucket[0].candidate.id],
-            include_trend=False,
-        )
-        try:
-            call = client.complete_json(
-                model=model,
-                system_prompt=write_prompt,
-                user_prompt=user_prompt,
-                temperature=temperature,
-                max_tokens=4096,
-            )
-            total_latency += call.latency_ms
-            total_prompt_tokens += call.prompt_tokens
-            total_completion_tokens += call.completion_tokens
-            finish_reasons.append(f"{sec}:{call.finish_reason}")
-            parsed_json = extract_json_object(call.content)
-            sec_res, _ = parse_write_response(
-                parsed_json,
-                [s.candidate.id for s in bucket],
-                summary_min_chars=guardrails.summary_min_chars,
-                summary_max_chars=guardrails.summary_max_chars,
-                why_max_chars=guardrails.why_max_chars,
-            )
-            merged_items.extend(sec_res["items"])
-            merged_brief.extend(sec_res["brief"])
-        except Exception as exc:
-            errors.append(f"{sec}: {exc}")
-
-    merged_raw = {"brief": merged_brief[:3], "items": merged_items, "trend": None}
-    final_res, stats = parse_write_response(
-        merged_raw,
-        [s.candidate.id for s in selected],
-        summary_min_chars=guardrails.summary_min_chars,
-        summary_max_chars=guardrails.summary_max_chars,
-        why_max_chars=guardrails.why_max_chars,
-    )
-    return {
-        "mode": "by_section",
-        "ok": len(errors) == 0,
-        "calls": calls,
-        "finish_reasons": finish_reasons,
-        "latency_ms": total_latency,
-        "prompt_tokens": total_prompt_tokens,
-        "completion_tokens": total_completion_tokens,
-        "stats": stats,
-        "result": final_res,
-        "error": "; ".join(errors) if errors else None,
-    }
-
-
-def render_llm_probe_markdown(report: dict[str, Any]) -> str:
-    score_sec = report.get("score", {})
-    rf_mode = (
-        "json_object"
-        if score_sec.get("used_response_format", True)
-        else "prompt_fallback（网关不支持 json_object，已自动降级）"
-    )
-    lines = [
-        f"# AImorning 探针 B（OpenAI 兼容 LLM 实测报告）· {report['date']}",
-        "",
-        f"- 接口地址：`{report.get('base_url', '-')}`",
-        f"- 请求模型：`{report['requested_model']}`（实际返回：`{score_sec.get('actual_model', '-')}`）",
-        f"- JSON 约束模式：`{rf_mode}`",
-        f"- 输入候选数：**{report['input_candidates']}**",
-        "",
-        "## 1. Pass 0 全局打分与聚类实测",
-        "",
-    ]
-
-    if not score_sec.get("ok"):
-        lines.append(f"- **状态：FAIL** — `{score_sec.get('error')}`")
-        lines.append("")
-        return "\n".join(lines)
-
-    s_stats = score_sec["stats"]
-    sec_counts = s_stats.get("section_counts", {})
-    lines.extend(
-        [
-            "| 指标 | 实测值 |",
-            "|---|---|",
-            f"| 状态 / `finish_reason` | OK / `{score_sec['finish_reason']}` |",
-            f"| 耗时 / Tokens | {score_sec['latency_ms']} ms / prompt {score_sec['prompt_tokens']} + completion {score_sec['completion_tokens']} |",
-            f"| ID 召回率 | {s_stats['returned_count']}/{s_stats['input_count']} ({s_stats['recall_ratio'] * 100:.1f}%) |",
-            f"| 板块分布 | AI {sec_counts.get('ai', 0)} / Tech {sec_counts.get('tech', 0)} / GitHub {sec_counts.get('github', 0)} |",
-            f"| 聚类与共振 | 共 {s_stats['unique_clusters']} 簇（跨源共振 {s_stats['multi_source_clusters']} 簇） |",
-            "",
-            "### 高分 Top 5 与低分 Bottom 3 抽查（验证去噪效果）",
-            "",
-            "| 排名 | ID | 板块 | 综合分 | 事件簇 | 标题 | 理由 |",
-            "|---|---|---|---:|---|---|---|",
-        ]
-    )
-    for row in score_sec.get("top_preview", []):
-        lines.append(
-            f"| Top | `{row['id']}` | `{row['section']}` | {row['final_score']:.2f} "
-            f"| `{row['event_cluster']}` | {row['title'].replace('|', '/')} | {row['reason'].replace('|', '/')} |"
-        )
-    for row in score_sec.get("bottom_preview", []):
-        lines.append(
-            f"| Low | `{row['id']}` | `{row['section']}` | {row['final_score']:.2f} "
-            f"| `{row['event_cluster']}` | {row['title'].replace('|', '/')} | {row['reason'].replace('|', '/')} |"
-        )
-
-    writes = report.get("write_runs", [])
-    if writes:
-        lines.extend(
-            [
-                "",
-                "## 2. Pass 1 写作模式对比（全量单次 vs 分板块）",
-                "",
-                "| 模式 | 状态 | 调用次数 | `finish_reason` | 总耗时(ms) | Prompt/Completion Tokens | ID 召回 | 字数区间(摘要/why) | 越界数 |",
-                "|---|---|---:|---|---:|---|---|---|---|",
-            ]
-        )
-        for w in writes:
-            st = w.get("stats", {})
-            status = "OK" if w.get("ok") else f"FAIL: {w.get('error')}"
-            recall = f"{st.get('returned_count', 0)}/{st.get('input_count', 0)}" if st else "-"
-            lens = f"{st.get('summary_min', 0)}–{st.get('summary_max', 0)} / ≤{st.get('why_max', 0)}" if st else "-"
-            viols = len(st.get("guardrail_violations", [])) if st else "-"
-            lines.append(
-                f"| `{w['mode']}` | {status} | {w.get('calls', 0)} | `{', '.join(w.get('finish_reasons', [])) or '-'}` "
-                f"| {w.get('latency_ms', 0)} | {w.get('prompt_tokens', 0)} / {w.get('completion_tokens', 0)} "
-                f"| {recall} | {lens} | {viols} |"
-            )
-
-        # 展示首个成功的中文写作样刊片段（最多 5 条）
-        sample_run = next((w for w in writes if w.get("ok") and w.get("result", {}).get("items")), None)
-        if sample_run is not None:
-            lines.extend(["", f"## 3. 中文样刊片段预览（`{sample_run['mode']}` 模式前 5 条）", ""])
-            for item in sample_run["result"]["items"][:5]:
-                lines.append(f"### {item['title_zh']} (`{item['id']}`)")
-                lines.append(item["summary"])
-                lines.append(f"**为什么值得看：** {item['why']}")
-                lines.append("")
-
-    lines.append("")
-    return "\n".join(lines)
-
-
-def run_llm_probe(
-    *,
-    target_date: str,
-    config_dir: Path,
-    out_dir: Path,
-    candidates_file: Path | None = None,
-    model_override: str | None = None,
-    base_url_override: str | None = None,
-    write_top_n: int = 10,
-    compare_write: bool = True,
-    llm_client: LLMClient | None = None,
-    http_transport: httpx.BaseTransport | None = None,
-    extractor_fn: Callable[[str], str | None] | None = None,
-    sleep_fn: Callable[[float], None] = time.sleep,
-) -> tuple[int, dict[str, Any]]:
-    """执行探针 B：基于真实候选实测 OpenAI 兼容 LLM 打分与写作（零副作用，仅输出到 out/）。"""
-    settings = load_app_config(config_dir / "settings.yaml")
-    llm_cfg = settings.processing.llm
-    enrich_cfg = settings.collection.enrich
-    guardrails = settings.processing.write_guardrails
-
-    base_url = resolve_llm_base_url(llm_cfg, override=base_url_override)
-    model = resolve_llm_model(llm_cfg, override=model_override)
-    max_candidates = llm_cfg.max_candidates
-    max_tokens_score = llm_cfg.max_tokens_score
-    max_tokens_write = llm_cfg.max_tokens_write
-    temp_score = llm_cfg.temperature_score
-    temp_write = llm_cfg.temperature_write
-
-    cand_path = candidates_file or (out_dir / f"candidates-{target_date}.json")
-    if not cand_path.is_file():
-        logger.error("未找到候选文件 %s，请先运行 `aimorning collect --batch 1 --out %s`", cand_path, out_dir)
-        return 1, {}
-
-    candidates = _load_candidates_file(cand_path)[:max_candidates]
-    if not candidates:
-        logger.error("候选文件 %s 为空，无法执行探针 B", cand_path)
-        return 1, {}
-
-    client = llm_client
-    if client is None:
-        api_key = resolve_llm_api_key()
-        if not api_key:
-            logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY），无法调用 LLM API")
-            return 1, {}
-        client = LLMRouter.from_llm_config(
-            llm_cfg,
-            base_url_override=base_url_override,
-            model_override=model_override,
-            sleep_fn=sleep_fn,
-        )
-
-    out_dir.mkdir(parents=True, exist_ok=True)
-    report: dict[str, Any] = {
-        "date": target_date,
-        "base_url": base_url,
-        "requested_model": model,
-        "input_candidates": len(candidates),
-        "score": {},
-        "write_runs": [],
-    }
-
-    # Step 1: Pass 0 全局打分与聚类
-    score_prompt = load_prompt("score")
-    score_user = _build_score_user_prompt(candidates)
-    try:
-        score_call = client.complete_json(
-            model=model,
-            system_prompt=score_prompt,
-            user_prompt=score_user,
-            temperature=temp_score,
-            max_tokens=max_tokens_score,
-        )
-        score_json = extract_json_object(score_call.content)
-        scored, score_stats = parse_score_response(score_json, candidates)
-        report["score"] = {
-            "ok": True,
-            "actual_model": score_call.model,
-            "used_response_format": score_call.used_response_format,
-            "finish_reason": score_call.finish_reason,
-            "latency_ms": score_call.latency_ms,
-            "prompt_tokens": score_call.prompt_tokens,
-            "completion_tokens": score_call.completion_tokens,
-            "stats": score_stats,
-            "top_preview": [
-                {
-                    "id": s.candidate.id,
-                    "section": s.section,
-                    "final_score": round(s.final_score, 3),
-                    "event_cluster": s.event_cluster,
-                    "title": s.candidate.title,
-                    "reason": s.keep_with_reason,
-                }
-                for s in scored[:5]
-                if s.final_score is not None
-            ],
-            "bottom_preview": [
-                {
-                    "id": s.candidate.id,
-                    "section": s.section,
-                    "final_score": round(s.final_score, 3),
-                    "event_cluster": s.event_cluster,
-                    "title": s.candidate.title,
-                    "reason": s.keep_with_reason,
-                }
-                for s in scored[-3:]
-                if s.final_score is not None
-            ],
-        }
-    except Exception as exc:
-        logger.error("探针 B Pass 0 打分失败: %s", exc)
-        report["score"] = {"ok": False, "error": str(exc)}
-        atomic_write_json(out_dir / f"probe-llm-{target_date}.json", report)
-        (out_dir / f"probe-llm-{target_date}.md").write_text(
-            render_llm_probe_markdown(report), encoding="utf-8"
-        )
-        return 3, report
-
-    # Step 2: 为选中的 Top N 补全真实正文/README（失败自动降级回 description）
-    selected = _pick_probe_write_subset(scored, top_n=max(1, write_top_n))
-    github_token = os.environ.get("GITHUB_TOKEN") or None
-    enrich_max_chars = enrich_cfg.max_chars
-    enrich_timeout = enrich_cfg.timeout_seconds
-    with create_http_client(read_timeout=enrich_timeout, transport=http_transport) as http_client:
-        for s in selected:
-            if s.candidate.full_text:
-                continue
-            kwargs: dict[str, Any] = {
-                "max_chars": enrich_max_chars,
-                "github_token": github_token,
-                "include_full_text": True,
-                "sleep_fn": sleep_fn,
-            }
-            if extractor_fn is not None:
-                kwargs["extractor_fn"] = extractor_fn
-            probe = probe_enrich_candidate(http_client, s.candidate, **kwargs)
-            if probe.get("ok") and probe.get("full_text"):
-                s.candidate.full_text = str(probe["full_text"])
-                s.candidate.enrich_fallback = False
-            else:
-                s.candidate.enrich_fallback = True
-
-    # Step 3: Pass 1 写作实测（single 与可选 by_section 对比）
-    write_prompt = load_prompt("write")
-    write_runs: list[dict[str, Any]] = [
-        _run_write_single(
-            client,
-            model=model,
-            write_prompt=write_prompt,
-            selected=selected,
-            temperature=temp_write,
-            max_tokens=max_tokens_write,
-            guardrails=guardrails,
-        )
-    ]
-    if compare_write:
-        write_runs.append(
-            _run_write_by_section(
-                client,
-                model=model,
-                write_prompt=write_prompt,
-                selected=selected,
-                temperature=temp_write,
-                guardrails=guardrails,
-            )
-        )
-    report["write_runs"] = write_runs
-
-    atomic_write_json(out_dir / f"probe-llm-{target_date}.json", report)
-    (out_dir / f"probe-llm-{target_date}.md").write_text(
-        render_llm_probe_markdown(report), encoding="utf-8"
-    )
-    logger.info("探针 B 完成，实测报告已输出至 %s", out_dir / f"probe-llm-{target_date}.md")
-    any_write_ok = any(w.get("ok") for w in write_runs)
-    return (0 if any_write_ok else 3), report

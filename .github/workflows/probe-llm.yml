@@ -16,13 +16,9 @@ on:
         type: string
         default: ''
       write_top_n:
-        description: '进入 Pass 1 写作实测的条目上限（默认 10）'
+        description: '进入 Pass 1 single 写作实测的条目上限（默认 10）'
         type: string
         default: '10'
-      compare_write:
-        description: '同时对比全量单次写作 vs 分板块写作'
-        type: boolean
-        default: true
 
 jobs:
   probe-llm:
@@ -51,7 +47,7 @@ jobs:
           fi
           python -m aimorning collect $ARGS
 
-      - name: Run OpenAI-compatible Probe B (Score + Write comparison)
+      - name: Run OpenAI-compatible Probe B (Bucketed Score + Single Write)
         env:
           LLM_API_KEY: ${{ secrets.LLM_API_KEY }}
           DEEPSEEK_API_KEY: ${{ secrets.DEEPSEEK_API_KEY }}
@@ -65,9 +61,6 @@ jobs:
           fi
           if [ -n "${{ inputs.model }}" ]; then
             ARGS="$ARGS --model ${{ inputs.model }}"
-          fi
-          if [ "${{ inputs.compare_write }}" = "false" ]; then
-            ARGS="$ARGS --no-compare-write"
           fi
           python -m aimorning probe-llm $ARGS
 

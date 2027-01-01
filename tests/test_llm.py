@@ -28,9 +28,9 @@ from aimorning.llm import (
     resolve_llm_api_key,
     resolve_llm_base_url,
     resolve_llm_model,
-    run_llm_probe,
 )
 from aimorning.models import Candidate
+from aimorning.probe_llm import run_llm_probe
 
 
 class FakeLLMClient:
@@ -218,10 +218,10 @@ class TestLLMProbe(unittest.TestCase):
         self.assertEqual(len(stats["guardrail_violations"]), 1)
         self.assertIn("ars_technica#1:summary=", stats["guardrail_violations"][0])
 
-    def test_run_llm_probe_end_to_end_compare_write_and_isolation(self) -> None:
+    def test_run_llm_probe_end_to_end_bucketed_score_single_write_and_isolation(self) -> None:
         cands = _sample_candidates()
 
-        score_reply = json.dumps(
+        ai_score = json.dumps(
             {
                 "items": [
                     {
@@ -233,17 +233,14 @@ class TestLLMProbe(unittest.TestCase):
                         "section": "ai",
                         "event_cluster": "openai-r2",
                         "keep_with_reason": "官方发布 R2 模型",
-                    },
-                    {
-                        "id": "ars_technica#1",
-                        "importance": 4,
-                        "first_handedness": 4,
-                        "novelty": 4,
-                        "relevance": 4,
-                        "section": "tech",
-                        "event_cluster": "solid-state-battery",
-                        "keep_with_reason": "电池能量密度突破",
-                    },
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        gh_score = json.dumps(
+            {
+                "items": [
                     {
                         "id": "github_trending#1",
                         "importance": 4,
@@ -253,7 +250,25 @@ class TestLLMProbe(unittest.TestCase):
                         "section": "github",
                         "event_cluster": "nano-vllm",
                         "keep_with_reason": "轻量本地推理引擎",
-                    },
+                    }
+                ]
+            },
+            ensure_ascii=False,
+        )
+        mixed_score = json.dumps(
+            {
+                "items": [
+                    {
+                        "id": "ars_technica#1",
+                        "importance": 4,
+                        "first_handedness": 4,
+                        "novelty": 4,
+                        "relevance": 4,
+                        "section": "tech",
+                        "profile_id": "tech-deep",
+                        "event_cluster": "solid-state-battery",
+                        "keep_with_reason": "电池能量密度突破",
+                    }
                 ]
             },
             ensure_ascii=False,
@@ -279,8 +294,10 @@ class TestLLMProbe(unittest.TestCase):
 
         fake_llm = FakeLLMClient(
             [
-                # 1. Pass 0 score
-                LLMCallResult(score_reply, "deepseek-flash", "stop", 900, 260, 1200),
+                # 1. Pass 0 分桶打分: ai-news -> github-repo -> mixed
+                LLMCallResult(ai_score, "deepseek-flash", "stop", 300, 100, 400),
+                LLMCallResult(gh_score, "deepseek-flash", "stop", 300, 100, 400),
+                LLMCallResult(mixed_score, "deepseek-flash", "stop", 300, 100, 400),
                 # 2. Pass 1 single write (all 3)
                 LLMCallResult(
                     _make_write_json(["openai_news#1", "ars_technica#1", "github_trending#1"]),
@@ -290,10 +307,6 @@ class TestLLMProbe(unittest.TestCase):
                     520,
                     2100,
                 ),
-                # 3. Pass 1 by_section: ai / tech / github
-                LLMCallResult(_make_write_json(["openai_news#1"]), "deepseek-flash", "stop", 600, 180, 700),
-                LLMCallResult(_make_write_json(["ars_technica#1"]), "deepseek-flash", "stop", 600, 180, 750),
-                LLMCallResult(_make_write_json(["github_trending#1"]), "deepseek-flash", "stop", 600, 180, 680),
             ]
         )
 
@@ -330,7 +343,6 @@ class TestLLMProbe(unittest.TestCase):
                 config_dir=cfg_dir,
                 out_dir=out_dir,
                 write_top_n=3,
-                compare_write=True,
                 llm_client=fake_llm,
                 http_transport=httpx.MockTransport(http_handler),
                 extractor_fn=lambda _h: "Verified full article body text. " * 10,
@@ -339,12 +351,12 @@ class TestLLMProbe(unittest.TestCase):
 
             self.assertEqual(code, 0)
             self.assertTrue(report["score"]["ok"])
-            self.assertEqual(len(report["write_runs"]), 2)
-            self.assertEqual([w["mode"] for w in report["write_runs"]], ["single", "by_section"])
-            self.assertTrue(all(w["ok"] for w in report["write_runs"]))
+            self.assertEqual(len(report["write_runs"]), 1)
+            self.assertEqual(report["write_runs"][0]["mode"], "single")
+            self.assertTrue(report["write_runs"][0]["ok"])
 
             # 确认 Pass 1 写作确实拿到了完整正文（full_text），而非退化摘要
-            single_write_prompt = fake_llm.calls[1]["user_prompt"]
+            single_write_prompt = fake_llm.calls[3]["user_prompt"]
             self.assertIn("Verified full article body text.", single_write_prompt)
             self.assertIn("paged attention", single_write_prompt)
 
@@ -354,7 +366,7 @@ class TestLLMProbe(unittest.TestCase):
             self.assertFalse((Path(tmp) / "state").exists())
 
             md = (out_dir / "probe-llm-2026-12-26.md").read_text(encoding="utf-8")
-            self.assertIn("Pass 1 写作模式对比", md)
+            self.assertIn("Pass 1 全量单次写作实测", md)
             self.assertIn("中文样刊片段预览", md)
 
 

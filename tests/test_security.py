@@ -86,7 +86,7 @@ class TestSecurityGuardrails(unittest.TestCase):
     def test_all_prompts_contain_untrusted_input_rule(self) -> None:
         prompts_dir = SRC / "aimorning" / "prompts"
         prompt_files = sorted(prompts_dir.glob("*.md"))
-        self.assertGreaterEqual(len(prompt_files), 3)
+        self.assertGreaterEqual(len(prompt_files), 2)
         for p in prompt_files:
             content = p.read_text(encoding="utf-8")
             self.assertIn(

@@ -1,23 +1,18 @@
-"""AImorning v1.2 收敛版流水线编排（极简强类型事件溯源 + 端到端 --dry-run 样刊闭环）。
+"""AImorning v2 流水线编排（强类型事件溯源 + 分阶段纯/薄函数内核 + 端到端 --dry-run 样刊闭环）。
 
 阶段与持久化契约：
   stage=generate:
-    1. Collect    — 并发抓取已启用信源元数据，生成 SourceChecked 强类型事件
-    2. Prefilter  — 24h/48h 时间窗分池、并查集预聚类、轮转截断（live 读 state/seen.json，dry-run 不读不写）
-    3. Rank       — OpenAI 兼容 LLM 单次全局打分聚类 + 工作日/周末配额与一手占比选品
-    4. Enrich     — 仅对入围 16–20 条并发抓前 3000 字正文(trafilatura)/GitHub README
-    5. Summarize  — single 模式 Pass 1 写作 + 弹性字数局部重写 + 趋势观察校验
-    6. Persist    — live 模式：通过 event_store.append_event 追加 events/，写入
-                    archive/YYYY-MM/YYYY-MM-DD.{md,json}，调用 rebuild_and_write_projections 重建 state/；
-                    dry-run 模式：绝不污染 events/、archive/、state/，
-                    预览产物写 out/YYYY-MM-DD.{md,html} 与 out/run-YYYY-MM-DD.json，
-                    调试事件流写 out/events-YYYY-MM-DD.jsonl
+    1. Collect    — 并发抓取已启用信源元数据，构造不可变 SourceChecked 事件
+    2. Prefilter  — 24h/48h 时间窗分池、seen 去重、并查集预聚类、轮转截断
+    3. Rank       — 省钱两级分桶打分、零 Token 跨桶簇归并、两阶段单源限流水填充选品
+    4. Enrich     — 入围条目并发补全正文/README，不合格条目由三板块候补池顺位替换
+    5. Health     — 内存态实时健康投影合入今日事件，统一判定状态栏与告警（不提前写盘）
+    6. Summarize  — single 模式 Pass 1 写作 + 弹性字数局部重写 + 趋势观察校验
+    7. Persist    — live 追加 events/、写 archive/ 并单向投影重建 state/；dry-run 仅写 out/
   stage=render:
-    7. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 强契约快照全量渲染 templates/site/
+    8. Render     — 从 archive/YYYY-MM/YYYY-MM-DD.json 快照全量渲染 templates/site/
   stage=deliver:
-    8. Deliver    — 读取 archive/YYYY-MM/YYYY-MM-DD.json 快照，检查 state/sent.json 幂等，
-                    发主邮件（QQ SMTP / Resend），失败时 PushPlus 发 1 条自包含卡片，
-                    追加 DeliveryAttempted 事件并重建 state/sent.json，成功 Ping Healthchecks
+    9. Deliver    — 检查 state/sent.json 幂等，发主邮件 / PushPlus 补发并追加投递事件
 """
 
 from __future__ import annotations
@@ -27,7 +22,7 @@ import logging
 import os
 import smtplib
 import time
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from datetime import date, datetime, timedelta
@@ -41,11 +36,13 @@ from aimorning.event_store import (
     rebuild_and_write_projections,
 )
 from aimorning.models import (
+    Candidate,
     DigestReport,
     EventRecord,
     HealthSummary,
     IssueGenerated,
     ItemPublished,
+    ScoredItem,
     SourceChecked,
 )
 from aimorning.normalize import now_shanghai
@@ -100,7 +97,7 @@ def run_collect_only(
     batch: int | None = None,
     probe_enrich: int = 0,
 ) -> int:
-    """M1 信源探针：抓取元数据与可选正文抽样，输出验证表与候选快照（不调 LLM、不发信）。"""
+    """信源探针 A：抓取元数据与可选正文抽样，输出验证表与候选快照（不调 LLM、不发信）。"""
     from aimorning.collect import run_collect_probe
 
     exit_code, _ = run_collect_probe(
@@ -123,10 +120,9 @@ def run_llm_probe_only(
     model_override: str | None = None,
     base_url_override: str | None = None,
     write_top_n: int = 10,
-    compare_write: bool = True,
 ) -> int:
-    """探针 B：基于候选快照实测 OpenAI 兼容 LLM 打分与写作对比（零副作用，仅输出到 out/）。"""
-    from aimorning.llm import run_llm_probe
+    """探针 B：基于候选快照实测主流水线分桶打分与 single 写作（零副作用，仅输出到 out/）。"""
+    from aimorning.probe_llm import run_llm_probe
 
     exit_code, _ = run_llm_probe(
         target_date=date,
@@ -136,7 +132,6 @@ def run_llm_probe_only(
         model_override=model_override,
         base_url_override=base_url_override,
         write_top_n=write_top_n,
-        compare_write=compare_write,
     )
     return exit_code
 
@@ -145,12 +140,117 @@ def _load_app_config_optional(config_dir: Path) -> Any | None:
     path = config_dir / "settings.yaml"
     if not path.is_file():
         return None
-    try:
-        from aimorning.config_schema import load_app_config
+    from aimorning.config_schema import load_app_config
 
-        return load_app_config(path)
-    except ImportError:
-        return None
+    return load_app_config(path)
+
+
+# ==================== Generate 阶段拆分子函数 ====================
+
+
+def _collect_sources(
+    enabled_sources: Sequence[Any],
+    *,
+    settings: Any,
+    target_date: str,
+    now: datetime,
+    http_transport: Any,
+    github_token: str | None,
+    sleep_fn: Callable[[float], None],
+) -> tuple[list[Candidate], list[SourceChecked]]:
+    """并发抓取全部已启用信源，返回汇总候选列表与不可变 SourceChecked 事件列表。"""
+    from aimorning.collect import fetch_single_source
+
+    max_workers = max(1, settings.collection.fetch.max_workers)
+
+    def _worker(src: Any) -> Any:
+        return fetch_single_source(
+            src,
+            settings=settings,
+            target_date=target_date,
+            now=now,
+            transport=http_transport,
+            github_token=github_token,
+            probe_enrich=0,
+            sleep_fn=sleep_fn,
+        )
+
+    with ThreadPoolExecutor(max_workers=min(max_workers, len(enabled_sources))) as pool:
+        probe_results = list(pool.map(_worker, enabled_sources))
+
+    source_events = [
+        SourceChecked(
+            source_id=r.source_id,
+            ok=r.ok,
+            candidates=r.candidates_count,
+            latency_ms=r.latency_ms,
+            stale=r.stale,
+            newest_item_at=r.newest_item_at,
+            error=r.error,
+        )
+        for r in probe_results
+    ]
+    raw_candidates = [cand for r in probe_results for cand in r.candidates]
+    return raw_candidates, source_events
+
+
+def _score_select_and_enrich(
+    client: Any,
+    filtered_candidates: Sequence[Candidate],
+    *,
+    enabled_sources: Sequence[Any],
+    target_date: str,
+    now: datetime,
+    settings: Any,
+    model: str,
+    seen_entries: Sequence[Mapping[str, Any]],
+    dry_run: bool,
+    github_token: str | None,
+    http_transport: Any,
+    extractor_fn: Callable[[str], str | None] | None,
+    sleep_fn: Callable[[float], None],
+) -> tuple[list[ScoredItem], dict[str, Any], dict[str, Any], dict[str, Any]]:
+    """执行 Pass 0 分桶打分、配额选品与 Enrich 正文补全/候补替换。"""
+    from aimorning.enrich import enrich_selected_items
+    from aimorning.profiles import load_all_profiles
+    from aimorning.rank import score_candidates, select_items
+
+    llm_cfg = settings.processing.llm
+    profiles = load_all_profiles()
+    source_profiles = {s.id: s.profile for s in enabled_sources if s.profile}
+    scored, score_stats = score_candidates(
+        client,
+        filtered_candidates,
+        model=model,
+        temperature=llm_cfg.temperature_score,
+        max_tokens=llm_cfg.max_tokens_score,
+        settings=settings,
+        profiles=profiles,
+        source_profiles=source_profiles,
+    )
+    selected, reserves, select_meta = select_items(
+        scored,
+        target_date=target_date,
+        settings=settings,
+        seen_entries=seen_entries,
+        exclude_seen_date=None if dry_run else target_date,
+    )
+    if not selected:
+        return [], score_stats, select_meta, {}
+
+    source_extractors = {s.id: s.extractor for s in enabled_sources if s.extractor}
+    enriched_selected, enrich_stats = enrich_selected_items(
+        selected,
+        now=now,
+        settings=settings,
+        reserves=reserves,
+        github_token=github_token,
+        transport=http_transport,
+        extractor_fn=extractor_fn,
+        source_extractors=source_extractors,
+        sleep_fn=sleep_fn,
+    )
+    return enriched_selected, score_stats, select_meta, enrich_stats
 
 
 def evaluate_issue_health(
@@ -210,6 +310,85 @@ def evaluate_issue_health(
     return summary, is_shortfall
 
 
+def _persist_issue_artifacts(
+    cfg: PipelineConfig,
+    report: DigestReport,
+    *,
+    settings: Any,
+    enriched_selected: Sequence[ScoredItem],
+    source_events: Sequence[SourceChecked],
+    run_meta: dict[str, Any],
+    templates_dir: Path | None,
+) -> int:
+    """统一追加 Event Sourcing 事实并按 dry_run / live 模式输出预览产物或正式归档与投影。"""
+    from aimorning.render import render_dry_run_outputs, render_markdown
+
+    run_id = f"{'dry' if cfg.dry_run else 'live'}-{cfg.date}"
+    event_file_override = dry_run_event_file(cfg.out_dir, cfg.date) if cfg.dry_run else None
+    event_root = cfg.out_dir if cfg.dry_run else cfg.events_dir
+    tier_by_id = {s.candidate.id: s.candidate.tier for s in enriched_selected}
+
+    all_events: list[Any] = [
+        *source_events,
+        IssueGenerated(
+            date=cfg.date,
+            items_count=report.total_items,
+            first_hand_ratio=report.first_hand_ratio,
+            critic_fixes=0,
+            snapshot_path=f"archive/{cfg.date[:7]}/{cfg.date}.json",
+        ),
+        *[
+            ItemPublished(
+                canonical_url=item.canonical_url,
+                title_original=item.title_original,
+                title_zh=item.title_zh,
+                section=item.section,
+                source_id=item.id.split("#", 1)[0],
+                tier=tier_by_id.get(item.id, "T3"),
+                event_cluster=item.event_cluster,
+            )
+            for item in report.all_items
+        ],
+    ]
+    for ev in all_events:
+        append_event(
+            event_root,
+            run_id=run_id,
+            target_date=cfg.date,
+            event=ev,
+            file_path=event_file_override,
+        )
+
+    if cfg.dry_run:
+        outputs = render_dry_run_outputs(
+            report,
+            cfg.out_dir,
+            run_meta=run_meta,
+            locale=settings.digest.locale,
+            templates_dir=templates_dir,
+            max_bytes=settings.digest.render.email_max_bytes,
+        )
+        logger.info("Dry-run 样刊已生成：%s, %s, %s", outputs["md"], outputs["html"], event_file_override)
+        return EXIT_OK
+
+    md_arch_path, json_arch_path = archive_paths_for_date(cfg.archive_dir, cfg.date)
+    md_arch_path.parent.mkdir(parents=True, exist_ok=True)
+    md_arch_path.write_text(render_markdown(report, locale=settings.digest.locale), encoding="utf-8")
+    atomic_write_json(json_arch_path, report.to_dict())
+
+    retention_cfg = settings.runtime.retention
+    rebuild_and_write_projections(
+        cfg.events_dir,
+        cfg.state_dir,
+        today=cfg.date,
+        scan_days=retention_cfg.scan_days,
+        seen_days=retention_cfg.seen_days,
+        health_days=retention_cfg.health_days,
+    )
+    logger.info("Live 成稿已归档至 %s 并重建 state 投影", json_arch_path)
+    return EXIT_OK
+
+
 def _run_generate_stage(
     cfg: PipelineConfig,
     *,
@@ -220,29 +399,16 @@ def _run_generate_stage(
     sleep_fn: Callable[[float], None] = time.sleep,
     templates_dir: Path | None = None,
 ) -> int:
-    from aimorning.collect import fetch_single_source
     from aimorning.config_schema import load_app_config, load_sources_config
-    from aimorning.enrich import enrich_selected_items
     from aimorning.filter import prefilter_and_dedupe
-    from aimorning.llm import (
-        resolve_llm_api_key,
-        resolve_llm_base_url,
-        resolve_llm_model,
-    )
+    from aimorning.llm import resolve_llm_api_key, resolve_llm_base_url, resolve_llm_model
     from aimorning.llm_router import LLMRouter
-    from aimorning.profiles import load_all_profiles
-    from aimorning.rank import score_candidates, select_items
-    from aimorning.render import render_dry_run_outputs, render_markdown
     from aimorning.summarize import summarize_report
 
-    # Live 幂等守卫：未传 --force 且当日已送达时直接跳过，避免重复调 LLM 与覆写当日归档
     if not cfg.dry_run and not cfg.force:
         sent_state = read_json_or_default(cfg.state_dir / "sent.json", {"days": {}})
         if is_already_delivered(sent_state, cfg.date):
-            logger.info(
-                "当日 %s 已完成投递（幂等跳过 generate 阶段；如需强制重跑请传 --force）",
-                cfg.date,
-            )
+            logger.info("当日 %s 已完成投递（幂等跳过 generate 阶段；如需强制重跑请传 --force）", cfg.date)
             return EXIT_OK
 
     t0 = time.monotonic()
@@ -254,50 +420,17 @@ def _run_generate_stage(
         return EXIT_GENERATION_FAILED
 
     current_now = now or now_shanghai()
-    fetch_cfg = settings.collection.fetch
-    llm_cfg = settings.processing.llm
-    health_cfg = settings.runtime.health
-    shortfall_cfg = settings.runtime.shortfall
-    retention_cfg = settings.runtime.retention
-    render_cfg = settings.digest.render
-    deliver_cfg = settings.digest.deliver
-
-    max_workers = max(1, fetch_cfg.max_workers)
     github_token = os.environ.get("GITHUB_TOKEN") or None
+    raw_candidates, source_events = _collect_sources(
+        enabled_sources,
+        settings=settings,
+        target_date=cfg.date,
+        now=current_now,
+        http_transport=http_transport,
+        github_token=github_token,
+        sleep_fn=sleep_fn,
+    )
 
-    # 1. Collect（并发抓取所有已启用信源）
-    def _collect_one(src: Any) -> Any:
-        return fetch_single_source(
-            src,
-            settings=settings,
-            target_date=cfg.date,
-            now=current_now,
-            transport=http_transport,
-            github_token=github_token,
-            probe_enrich=0,
-            sleep_fn=sleep_fn,
-        )
-
-    with ThreadPoolExecutor(max_workers=min(max_workers, len(enabled_sources))) as pool:
-        probe_results = list(pool.map(_collect_one, enabled_sources))
-
-    source_events = [
-        SourceChecked(
-            source_id=r.source_id,
-            ok=r.ok,
-            candidates=r.candidates_count,
-            latency_ms=r.latency_ms,
-            stale=r.stale,
-            newest_item_at=r.newest_item_at,
-            error=r.error,
-        )
-        for r in probe_results
-    ]
-    raw_candidates = [cand for r in probe_results for cand in r.candidates]
-    sources_ok = sum(1 for r in probe_results if r.ok)
-    sources_total = len(probe_results)
-
-    # 2. Prefilter & Pre-dedupe（dry-run 不读不写 state/seen.json）
     seen_entries: list[dict[str, Any]] = []
     if not cfg.dry_run:
         seen_state = read_json_or_default(cfg.state_dir / "seen.json", {"entries": []})
@@ -310,86 +443,51 @@ def _run_generate_stage(
         seen_entries=seen_entries,
         exclude_seen_date=None if cfg.dry_run else cfg.date,
     )
-
-    run_id = f"{'dry' if cfg.dry_run else 'live'}-{cfg.date}"
-    event_file_override = dry_run_event_file(cfg.out_dir, cfg.date) if cfg.dry_run else None
-    event_root = cfg.out_dir if cfg.dry_run else cfg.events_dir
-
-    abort_min = shortfall_cfg.abort_min_total_candidates
+    abort_min = settings.runtime.shortfall.abort_min_total_candidates
     if len(filtered_candidates) < abort_min:
-        logger.error(
-            "预筛有效候选仅 %d 条（低于止损阈值 %d），中止本次生成",
-            len(filtered_candidates),
-            abort_min,
-        )
+        logger.error("预筛有效候选仅 %d 条（低于止损阈值 %d），中止本次生成", len(filtered_candidates), abort_min)
+        run_id = f"{'dry' if cfg.dry_run else 'live'}-{cfg.date}"
+        event_file_override = dry_run_event_file(cfg.out_dir, cfg.date) if cfg.dry_run else None
+        event_root = cfg.out_dir if cfg.dry_run else cfg.events_dir
         for ev in source_events:
-            append_event(
-                event_root,
-                run_id=run_id,
-                target_date=cfg.date,
-                event=ev,
-                file_path=event_file_override,
-            )
+            append_event(event_root, run_id=run_id, target_date=cfg.date, event=ev, file_path=event_file_override)
         return EXIT_GENERATION_FAILED
 
-    # 3. 构造或注入多 Provider LLMRouter
-    client = llm_client
+    llm_cfg = settings.processing.llm
     model = resolve_llm_model(llm_cfg)
     base_url = resolve_llm_base_url(llm_cfg)
+    client = llm_client
     if client is None:
         if not resolve_llm_api_key():
             logger.error("缺少环境变量 LLM_API_KEY（或兼容回退 DEEPSEEK_API_KEY）")
             return EXIT_ERROR
         client = LLMRouter.from_llm_config(llm_cfg, sleep_fn=sleep_fn)
 
-    # 4. Pass 0 分桶路由打分与配额选品
-    profiles = load_all_profiles()
-    source_profiles = {s.id: s.profile for s in enabled_sources if s.profile}
-    scored, score_stats = score_candidates(
+    enriched_selected, score_stats, select_meta, enrich_stats = _score_select_and_enrich(
         client,
         filtered_candidates,
-        model=model,
-        temperature=llm_cfg.temperature_score,
-        max_tokens=llm_cfg.max_tokens_score,
-        settings=settings,
-        profiles=profiles,
-        source_profiles=source_profiles,
-    )
-    selected, reserves, select_meta = select_items(
-        scored,
+        enabled_sources=enabled_sources,
         target_date=cfg.date,
-        settings=settings,
-        seen_entries=seen_entries,
-        exclude_seen_date=None if cfg.dry_run else cfg.date,
-    )
-    if not selected:
-        logger.error("打分与阈值筛选后无入选条目（qualified=%d），中止生成", select_meta["qualified_count"])
-        return EXIT_GENERATION_FAILED
-
-    # 5. Enrich（仅对入围条目并发补全正文/README，不合格条目由三板块候补池顺位替换）
-    source_extractors = {s.id: s.extractor for s in enabled_sources if s.extractor}
-    enriched_selected, enrich_stats = enrich_selected_items(
-        selected,
         now=current_now,
         settings=settings,
-        reserves=reserves,
+        model=model,
+        seen_entries=seen_entries,
+        dry_run=cfg.dry_run,
         github_token=github_token,
-        transport=http_transport,
+        http_transport=http_transport,
         extractor_fn=extractor_fn,
-        source_extractors=source_extractors,
         sleep_fn=sleep_fn,
     )
     if not enriched_selected:
-        logger.error("Enrich 过滤后无可用入选条目，中止生成")
+        logger.error("选品或 Enrich 过滤后无可用入选条目，中止生成")
         return EXIT_GENERATION_FAILED
 
-    # 6. 汇总健康告警（内存态实时投影合入今日事件，不提前写 state/ 或 events/）
+    retention_cfg = settings.runtime.retention
+    health_cfg = settings.runtime.health
     hist_events: list[EventRecord] = []
     corrupted_lines = 0
     if not cfg.dry_run:
-        scan_cutoff = (
-            date.fromisoformat(cfg.date) - timedelta(days=retention_cfg.scan_days)
-        ).isoformat()
+        scan_cutoff = (date.fromisoformat(cfg.date) - timedelta(days=retention_cfg.scan_days)).isoformat()
         hist_events, corrupted_lines = iter_events(cfg.events_dir, since_date=scan_cutoff)
 
     health_summary, is_shortfall = evaluate_issue_health(
@@ -400,7 +498,7 @@ def _run_generate_stage(
         enriched_count=len(enriched_selected),
         target_date=cfg.date,
         is_weekend=bool(select_meta.get("is_weekend")),
-        weekday_min_total=shortfall_cfg.weekday_min_total,
+        weekday_min_total=settings.runtime.shortfall.weekday_min_total,
         consecutive_fail_alert=health_cfg.consecutive_fail_alert,
         zero_output_days_alert=health_cfg.zero_output_days_alert,
         health_days=retention_cfg.health_days,
@@ -409,12 +507,11 @@ def _run_generate_stage(
     select_meta["post_enrich_count"] = len(enriched_selected)
     select_meta["shortfall"] = is_shortfall
 
-    site_base = deliver_cfg.site_base_url.rstrip("/")
+    site_base = settings.digest.deliver.site_base_url.rstrip("/")
     page_url = f"{site_base}/posts/{cfg.date}.html" if site_base else None
     fh_count = sum(1 for s in enriched_selected if s.candidate.tier in ("T1", "T2"))
-    first_hand_ratio = round(fh_count / len(enriched_selected), 4) if enriched_selected else 0.0
+    first_hand_ratio = round(fh_count / len(enriched_selected), 4)
 
-    # 7. Pass 1 写作（single 模式）
     report, write_stats = summarize_report(
         client,
         enriched_selected,
@@ -428,53 +525,13 @@ def _run_generate_stage(
     if report.health is not None:
         report.health.elapsed_seconds = max(1, int(time.monotonic() - t0))
 
-    # 8. Event Sourcing 追加事件 + 产物落盘
-    md_arch_path, json_arch_path = archive_paths_for_date(cfg.archive_dir, cfg.date)
-    snapshot_rel = f"archive/{cfg.date[:7]}/{cfg.date}.json"
-    all_events: list[Any] = [
-        *source_events,
-        IssueGenerated(
-            date=cfg.date,
-            items_count=report.total_items,
-            first_hand_ratio=report.first_hand_ratio,
-            critic_fixes=0,
-            snapshot_path=snapshot_rel,
-        ),
-        *[
-            ItemPublished(
-                canonical_url=item.canonical_url,
-                title_original=item.title_original,
-                title_zh=item.title_zh,
-                section=item.section,
-                source_id=item.id.split("#", 1)[0],
-                tier=(
-                    next(
-                        (s.candidate.tier for s in enriched_selected if s.candidate.id == item.id),
-                        "T3",
-                    )
-                ),
-                event_cluster=item.event_cluster,
-            )
-            for item in report.all_items
-        ],
-    ]
-
-    for ev in all_events:
-        append_event(
-            event_root,
-            run_id=run_id,
-            target_date=cfg.date,
-            event=ev,
-            file_path=event_file_override,
-        )
-
     run_meta = {
         "date": cfg.date,
         "dry_run": cfg.dry_run,
         "base_url": base_url,
         "model": model,
-        "sources_ok": sources_ok,
-        "sources_total": sources_total,
+        "sources_ok": health_summary.sources_ok,
+        "sources_total": health_summary.sources_total,
         "filter": filter_stats,
         "score": score_stats,
         "select": select_meta,
@@ -482,38 +539,15 @@ def _run_generate_stage(
         "write": write_stats,
         "elapsed_seconds": report.health.elapsed_seconds if report.health else 0,
     }
-
-    if cfg.dry_run:
-        outputs = render_dry_run_outputs(
-            report,
-            cfg.out_dir,
-            run_meta=run_meta,
-            locale=settings.digest.locale,
-            templates_dir=templates_dir,
-            max_bytes=render_cfg.email_max_bytes,
-        )
-        logger.info(
-            "Dry-run 样刊已生成：%s, %s, %s",
-            outputs["md"],
-            outputs["html"],
-            event_file_override,
-        )
-        return EXIT_OK
-
-    # Live 模式：写强契约归档快照 + Markdown，并由 event_store 单向投影更新 state/
-    md_arch_path.parent.mkdir(parents=True, exist_ok=True)
-    md_arch_path.write_text(render_markdown(report, locale=settings.digest.locale), encoding="utf-8")
-    atomic_write_json(json_arch_path, report.to_dict())
-    rebuild_and_write_projections(
-        cfg.events_dir,
-        cfg.state_dir,
-        today=cfg.date,
-        scan_days=retention_cfg.scan_days,
-        seen_days=retention_cfg.seen_days,
-        health_days=retention_cfg.health_days,
+    return _persist_issue_artifacts(
+        cfg,
+        report,
+        settings=settings,
+        enriched_selected=enriched_selected,
+        source_events=source_events,
+        run_meta=run_meta,
+        templates_dir=templates_dir,
     )
-    logger.info("Live 成稿已归档至 %s 并重建 state 投影", json_arch_path)
-    return EXIT_OK
 
 
 def _run_render_stage(cfg: PipelineConfig, *, templates_dir: Path | None = None) -> int:
@@ -556,7 +590,6 @@ def _run_deliver_stage(
     from aimorning.config_schema import load_app_config
     from aimorning.deliver import deliver_report
 
-    # 只读幂等检查：当日已送达（sent / supplemented）且未传 --force 时跳过发信
     if not cfg.force:
         sent_state = read_json_or_default(cfg.state_dir / "sent.json", {"days": {}})
         if is_already_delivered(sent_state, cfg.date):
@@ -584,12 +617,7 @@ def _run_deliver_stage(
 
     run_id = f"deliver-{cfg.date}"
     for ev in outcome.events:
-        append_event(
-            cfg.events_dir,
-            run_id=run_id,
-            target_date=cfg.date,
-            event=ev,
-        )
+        append_event(cfg.events_dir, run_id=run_id, target_date=cfg.date, event=ev)
     rebuild_and_write_projections(
         cfg.events_dir,
         cfg.state_dir,
@@ -646,7 +674,6 @@ def run_daily_pipeline(
             templates_dir=templates_dir,
         )
 
-    # stage == "full"
     gen_code = _run_generate_stage(
         cfg,
         llm_client=llm_client,

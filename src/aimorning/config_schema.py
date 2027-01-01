@@ -2,14 +2,13 @@
 
 设计契约：
 1. config/settings.yaml 顶层严格收敛为 schema_version=2 + collection/processing/digest/runtime；
-2. 所有配置模型启用 extra="forbid"，拼错键名或残留 v1 废弃顶层键立即报明确错误；
-3. ${ENV_VAR} 展开将未定义与空字符串 ""（含纯空白）统一判为缺失；提供 restore_env_refs 防止明文写盘；
+2. 所有配置模型启用 extra="forbid"，拼错键名、未消费死配置或残留 v1 废弃顶层键立即报明确错误；
+3. ${ENV_VAR} 展开将未定义与空字符串 ""（含纯空白）统一判为缺失；
 4. digest.locale 统一归口简体中文 zh-CN，锁死固定界面文案。
 """
 
 from __future__ import annotations
 
-import copy
 import os
 import re
 from collections.abc import Mapping
@@ -100,24 +99,7 @@ def get_locale_labels(locale: str = "zh-CN") -> LocaleLabels:
     return _ZH_CN_LABELS
 
 
-# ==================== ${ENV_VAR} 展开与占位符还原 ====================
-
-
-def collect_env_refs(
-    raw: Any,
-    _path: tuple[str | int, ...] = (),
-) -> dict[tuple[str | int, ...], str]:
-    """记录原始配置树中所有包含 ${ENV_VAR} 占位符的叶子路径与原文。"""
-    refs: dict[tuple[str | int, ...], str] = {}
-    if isinstance(raw, dict):
-        for k, v in raw.items():
-            refs.update(collect_env_refs(v, (*_path, str(k))))
-    elif isinstance(raw, list):
-        for idx, item in enumerate(raw):
-            refs.update(collect_env_refs(item, (*_path, idx)))
-    elif isinstance(raw, str) and _ENV_VAR_RE.search(raw):
-        refs[_path] = raw
-    return refs
+# ==================== ${ENV_VAR} 展开 ====================
 
 
 def expand_env_vars(
@@ -151,35 +133,6 @@ def expand_env_vars(
     return _walk(raw), sorted(missing)
 
 
-def restore_env_refs(
-    data: Any,
-    env_refs: Mapping[tuple[str | int, ...], str],
-) -> Any:
-    """写回配置文件前按原路径还原 ${ENV_VAR} 占位符，防止明文密钥落盘。"""
-    restored = copy.deepcopy(data)
-    for path, original_expr in env_refs.items():
-        if not path:
-            continue
-        cursor: Any = restored
-        valid = True
-        for step in path[:-1]:
-            if isinstance(cursor, dict) and step in cursor:
-                cursor = cursor[step]
-            elif isinstance(cursor, list) and isinstance(step, int) and 0 <= step < len(cursor):
-                cursor = cursor[step]
-            else:
-                valid = False
-                break
-        if not valid:
-            continue
-        last = path[-1]
-        if isinstance(cursor, dict) and last in cursor:
-            cursor[last] = original_expr
-        elif isinstance(cursor, list) and isinstance(last, int) and 0 <= last < len(cursor):
-            cursor[last] = original_expr
-    return restored
-
-
 # ==================== 四段式 settings.yaml Schema ====================
 
 
@@ -196,7 +149,6 @@ class WindowsConfig(_StrictModel):
 
 class FetchConfig(_StrictModel):
     per_source_timeout_seconds: float = Field(default=15.0, gt=0, le=120)
-    total_timeout_seconds: float = Field(default=90.0, gt=0, le=600)
     max_workers: int = Field(default=6, ge=1, le=32)
     description_max_chars: int = Field(default=400, ge=50, le=4000)
 
@@ -204,12 +156,9 @@ class FetchConfig(_StrictModel):
 class SignalsConfig(_StrictModel):
     hn_top_n: int = Field(default=30, ge=1, le=100)
     hn_min_points: int = Field(default=100, ge=0)
-    lobsters_top_n: int = Field(default=15, ge=1, le=100)
-    techmeme_top_n: int = Field(default=20, ge=1, le=100)
     hf_daily_top_n: int = Field(default=20, ge=1, le=100)
     github_daily_top_n: int = Field(default=10, ge=1, le=50)
     github_weekly_top_n: int = Field(default=10, ge=1, le=50)
-    per_source_max_candidates: int = Field(default=5, ge=1, le=50)
 
 
 class EnrichConfig(_StrictModel):
@@ -260,14 +209,11 @@ def _default_providers() -> list[LLMProviderConfig]:
 
 class LLMConfig(_StrictModel):
     providers: list[LLMProviderConfig] = Field(default_factory=_default_providers, min_length=1)
-    critic_enabled: bool = False
-    critic_model: str = Field(default="deepseek-v4.1-flash", min_length=1)
     max_candidates: int = Field(default=70, ge=5, le=300)
     max_tokens_score: int = Field(default=16384, ge=512, le=65536)
     max_tokens_write: int = Field(default=16384, ge=512, le=65536)
     temperature_score: float = Field(default=0.1, ge=0.0, le=2.0)
     temperature_write: float = Field(default=0.3, ge=0.0, le=2.0)
-    temperature_critic: float = Field(default=0.1, ge=0.0, le=2.0)
     circuit_breaker_threshold: int = Field(default=2, ge=1, le=5)
     max_retries_per_provider: int = Field(default=1, ge=0, le=2)
 
@@ -357,7 +303,6 @@ from aimorning.profiles import ScoreWeights
 class ProfileOverrideConfig(_StrictModel):
     min_final_score: float | None = Field(default=None, ge=0.0, le=5.0)
     min_importance: float | None = Field(default=None, ge=0.0, le=5.0)
-    topic_dedup: bool | None = None
     weights: ScoreWeights | None = None
 
 
@@ -393,14 +338,12 @@ class ResendConfig(_StrictModel):
 
 class PushPlusConfig(_StrictModel):
     endpoint: str = Field(default="https://www.pushplus.plus/send", min_length=1)
-    mode: Literal["summary_link"] = "summary_link"
     retry: int = Field(default=2, ge=0, le=5)
 
 
 class DeliverConfig(_StrictModel):
     email_provider: Literal["qq_smtp", "resend"] = "qq_smtp"
     site_base_url: str = ""
-    repo_slug: str = ""
     smtp: SmtpConfig = Field(default_factory=SmtpConfig)
     resend: ResendConfig = Field(default_factory=ResendConfig)
     pushplus: PushPlusConfig = Field(default_factory=PushPlusConfig)
@@ -498,7 +441,6 @@ class SourceConfig(_StrictModel):
     expected_max_stale_days: int | None = Field(default=None, ge=1, le=365)
     lang: str = Field(default="en", min_length=1)
     verified_at: str | None = None
-    role: Literal["radar"] | None = None
 
     @field_validator("adapter")
     @classmethod

@@ -47,28 +47,17 @@ class TestProcessingProfiles(unittest.TestCase):
                 + profile.default_weights.relevance
             )
             self.assertAlmostEqual(total_w, 1.0, places=6)
-            self.assertGreaterEqual(profile.sampling.max_chars, 500)
-            self.assertGreaterEqual(len(profile.enrichment_blocks), 2)
 
             # 所有 analysis.md 必须包含防注入常量与“仅元数据禁止因细节不足扣分”声明
             self.assertIn(UNTRUSTED_INPUT_RULE, profile.analysis_prompt_text)
             self.assertIn("元数据", profile.analysis_prompt_text)
             self.assertIn("细节不足", profile.analysis_prompt_text)
 
-            # 所有 enrichment.md 必须包含防注入常量与 AI Slop 禁词规范
-            self.assertIn(UNTRUSTED_INPUT_RULE, profile.enrichment_prompt_text)
-            self.assertTrue(
-                ("禁词" in profile.enrichment_prompt_text)
-                or ("AI Slop" in profile.enrichment_prompt_text),
-                msg=f"{pid}/enrichment.md 必须声明 AI Slop 禁词规范",
-            )
-
     def test_rejects_unknown_fields_and_invalid_weight_sum(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             pdir = Path(tmp) / "bad-profile"
             pdir.mkdir()
             (pdir / "analysis.md").write_text(f"# test\n{UNTRUSTED_INPUT_RULE}", encoding="utf-8")
-            (pdir / "enrichment.md").write_text(f"# test\n{UNTRUSTED_INPUT_RULE}", encoding="utf-8")
 
             # 1. 未知字段被 extra="forbid" 拒绝
             bad_extra = {
@@ -81,11 +70,6 @@ class TestProcessingProfiles(unittest.TestCase):
                     "novelty": 0.2,
                     "relevance": 0.2,
                 },
-                "default_topic_dedup": True,
-                "sampling": {"max_chars": 3000, "strategy": "head_middle_tail"},
-                "enrichment_blocks": [
-                    {"id": "facts", "title": "核心事实", "min_chars": 40, "max_chars": 160, "required": True}
-                ],
                 "unexpected_key": 123,
             }
             (pdir / "profile.json").write_text(json.dumps(bad_extra), encoding="utf-8")
@@ -114,7 +98,6 @@ class TestProcessingProfiles(unittest.TestCase):
 
             pdir = root / "profiles" / "evil-profile"
             pdir.mkdir(parents=True)
-            (pdir / "enrichment.md").write_text(f"# ok\n{UNTRUSTED_INPUT_RULE}", encoding="utf-8")
 
             # 直接调用 load_profile_prompt 拦截 ../../ 路径穿越
             with self.assertRaises(ProfileSecurityError):
@@ -131,11 +114,6 @@ class TestProcessingProfiles(unittest.TestCase):
                     "novelty": 0.20,
                     "relevance": 0.20,
                 },
-                "default_topic_dedup": True,
-                "sampling": {"max_chars": 3000, "strategy": "head_middle_tail"},
-                "enrichment_blocks": [
-                    {"id": "facts", "title": "核心事实", "min_chars": 40, "max_chars": 160, "required": True}
-                ],
                 "analysis_prompt": "../../secret.txt",
             }
             (pdir / "profile.json").write_text(json.dumps(spec), encoding="utf-8")

@@ -26,10 +26,10 @@ from aimorning.adapters import (
     parse_timestamp,
 )
 from aimorning.collect import (
-    detect_low_quality_extract,
     probe_enrich_candidate,
     run_collect_probe,
 )
+from aimorning.sampling import detect_low_quality_extract
 from aimorning.event_store import iter_events
 from aimorning.http import create_http_client, get_with_retry
 from aimorning.models import Candidate, SourceChecked
