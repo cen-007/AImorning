@@ -7,26 +7,5 @@
     "first_handedness": 0.20,
     "novelty": 0.25,
     "relevance": 0.30
-  },
-  "default_topic_dedup": true,
-  "sampling": {
-    "max_chars": 3000,
-    "strategy": "head_middle_tail"
-  },
-  "enrichment_blocks": [
-    {
-      "id": "pain_and_stack",
-      "title": "痛点与技术栈",
-      "min_chars": 40,
-      "max_chars": 160,
-      "required": true
-    },
-    {
-      "id": "adoption",
-      "title": "适用场景与价值",
-      "min_chars": 15,
-      "max_chars": 65,
-      "required": true
-    }
-  ]
+  }
 }

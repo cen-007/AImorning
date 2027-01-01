@@ -310,7 +310,6 @@ class TestStrictScoringContract(unittest.TestCase):
         base_raw["processing"]["profiles"]["ai-news"] = {
             "min_final_score": 4.2,
             "min_importance": 4.0,
-            "topic_dedup": True,
             "weights": {
                 "importance": 0.70,
                 "first_handedness": 0.10,

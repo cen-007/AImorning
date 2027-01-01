@@ -98,12 +98,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--write-top-n",
         type=int,
         default=10,
-        help="进入 Pass 1 写作对比实测的条目上限（默认 10）",
-    )
-    probe_llm_parser.add_argument(
-        "--no-compare-write",
-        action="store_true",
-        help="只跑单次全量写作，不额外对比分板块写作",
+        help="进入 Pass 1 single 写作实测的条目上限（默认 10）",
     )
     probe_llm_parser.add_argument("--out", default="out", help="输出目录（默认 out）")
     probe_llm_parser.add_argument("--config-dir", default="config", help="配置目录路径")
@@ -145,15 +140,37 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
+def _resolve_configured_log_level(config_dir: Path) -> str:
+    """尝试从 settings.yaml 读取 runtime.logging.level；配置未就绪或损坏时安全回退 INFO。"""
+    settings_path = config_dir / "settings.yaml"
+    if not settings_path.is_file():
+        return "INFO"
+    try:
+        import yaml
+
+        raw = yaml.safe_load(settings_path.read_text(encoding="utf-8"))
+        if isinstance(raw, dict):
+            runtime = raw.get("runtime")
+            if isinstance(runtime, dict):
+                log_cfg = runtime.get("logging")
+                if isinstance(log_cfg, dict) and isinstance(log_cfg.get("level"), str):
+                    return log_cfg["level"]
+    except Exception:
+        return "INFO"
+    return "INFO"
+
+
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
 
     load_env_file(Path(".env"))
-    setup_logging(verbose=bool(getattr(args, "verbose", False)))
-
     target_date = getattr(args, "date", None) or today_shanghai_str()
     config_dir = Path(getattr(args, "config_dir", "config"))
+    setup_logging(
+        level=_resolve_configured_log_level(config_dir),
+        verbose=bool(getattr(args, "verbose", False)),
+    )
 
     command = args.command
     if command is None:
@@ -182,7 +199,6 @@ def main(argv: Sequence[str] | None = None) -> int:
             model_override=args.model,
             base_url_override=args.base_url,
             write_top_n=args.write_top_n,
-            compare_write=not bool(args.no_compare_write),
         )
 
     if command == "rebuild-state":

@@ -181,7 +181,6 @@ sources:
     expected_max_stale_days: 2
     lang: en
     verified_at: null
-    role: radar
 
   # ==================== T3 社区信号 & GitHub ====================
   - id: hacker_news

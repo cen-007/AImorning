@@ -45,8 +45,21 @@ class SecretRedactingFilter(logging.Filter):
         return True
 
 
-def setup_logging(verbose: bool = False) -> None:
-    level = logging.DEBUG if verbose else logging.INFO
+_VALID_LOG_LEVELS: dict[str, int] = {
+    "DEBUG": logging.DEBUG,
+    "INFO": logging.INFO,
+    "WARNING": logging.WARNING,
+    "ERROR": logging.ERROR,
+    "CRITICAL": logging.CRITICAL,
+}
+
+
+def setup_logging(*, level: str = "INFO", verbose: bool = False) -> None:
+    resolved_level = (
+        logging.DEBUG
+        if verbose
+        else _VALID_LOG_LEVELS.get(str(level or "INFO").strip().upper(), logging.INFO)
+    )
     handler = logging.StreamHandler(sys.stderr)
     handler.setFormatter(
         logging.Formatter("%(asctime)s %(levelname)s %(name)s: %(message)s", datefmt="%H:%M:%S")
@@ -55,5 +68,5 @@ def setup_logging(verbose: bool = False) -> None:
 
     root = logging.getLogger()
     root.handlers.clear()
-    root.setLevel(level)
+    root.setLevel(resolved_level)
     root.addHandler(handler)

@@ -37,9 +37,9 @@ where = ["src"]
 aimorning = ["prompts/*.md"]
 
 [tool.setuptools.data-files]
-"share/aimorning/profiles/ai-news" = ["profiles/ai-news/profile.json", "profiles/ai-news/analysis.md", "profiles/ai-news/enrichment.md"]
-"share/aimorning/profiles/tech-deep" = ["profiles/tech-deep/profile.json", "profiles/tech-deep/analysis.md", "profiles/tech-deep/enrichment.md"]
-"share/aimorning/profiles/github-repo" = ["profiles/github-repo/profile.json", "profiles/github-repo/analysis.md", "profiles/github-repo/enrichment.md"]
+"share/aimorning/profiles/ai-news" = ["profiles/ai-news/profile.json", "profiles/ai-news/analysis.md"]
+"share/aimorning/profiles/tech-deep" = ["profiles/tech-deep/profile.json", "profiles/tech-deep/analysis.md"]
+"share/aimorning/profiles/github-repo" = ["profiles/github-repo/profile.json", "profiles/github-repo/analysis.md"]
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

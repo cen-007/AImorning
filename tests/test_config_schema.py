@@ -21,13 +21,11 @@ if str(SRC) not in sys.path:
 from aimorning.config_schema import (
     AppConfig,
     ConfigValidationError,
-    collect_env_refs,
     expand_env_vars,
     get_locale_labels,
     load_app_config,
     load_sources_config,
     normalize_locale,
-    restore_env_refs,
     validate_config_dir,
 )
 from aimorning.llm import LLMCallResult
@@ -43,19 +41,15 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
             "windows": {"primary_hours": 24, "supplement_hours": 48},
             "fetch": {
                 "per_source_timeout_seconds": 15,
-                "total_timeout_seconds": 90,
                 "max_workers": 6,
                 "description_max_chars": 400,
             },
             "signals": {
                 "hn_top_n": 30,
                 "hn_min_points": 100,
-                "lobsters_top_n": 15,
-                "techmeme_top_n": 20,
                 "hf_daily_top_n": 20,
                 "github_daily_top_n": 10,
                 "github_weekly_top_n": 10,
-                "per_source_max_candidates": 5,
             },
             "enrich": {"max_chars": 3000, "timeout_seconds": 10, "github_stale_days": 180},
         },
@@ -73,14 +67,11 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
                         "timeout_seconds": 90,
                     }
                 ],
-                "critic_enabled": False,
-                "critic_model": "deepseek-v4.1-flash",
                 "max_candidates": 70,
                 "max_tokens_score": 16384,
                 "max_tokens_write": 16384,
                 "temperature_score": 0.1,
                 "temperature_write": 0.3,
-                "temperature_critic": 0.1,
                 "circuit_breaker_threshold": 2,
                 "max_retries_per_provider": 1,
             },
@@ -115,7 +106,6 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
             "deliver": {
                 "email_provider": "qq_smtp",
                 "site_base_url": "https://cen-007.github.io/AImorning",
-                "repo_slug": "cen-007/AImorning",
                 "smtp": {"host": "smtp.qq.com", "port": 465, "timeout_seconds": 25},
                 "resend": {
                     "endpoint": "https://api.resend.com/emails",
@@ -123,7 +113,6 @@ def _valid_v2_settings_dict() -> dict[str, Any]:
                 },
                 "pushplus": {
                     "endpoint": "https://www.pushplus.plus/send",
-                    "mode": "summary_link",
                     "retry": 2,
                 },
             },
@@ -190,25 +179,20 @@ class TestConfigSchemaV2(unittest.TestCase):
         self.assertIn("v1", msg.lower())
         self.assertIn("weekday", msg)
 
-    def test_env_expansion_treats_empty_string_as_missing_and_restores_refs(self) -> None:
+    def test_env_expansion_treats_empty_string_as_missing_and_preserves_runtime_placeholder(self) -> None:
         raw = {
             "base_url": "${LLM_BASE_URL}",
+            "headers": {"x-opencode-session": "${RUN_SESSION_ID}"},
             "nested": [{"token": "${EMPTY_SECRET}"}, {"kept": "prefix-${SET_VAR}-suffix"}],
         }
-        refs = collect_env_refs(raw)
         expanded, missing = expand_env_vars(
             raw,
             env={"LLM_BASE_URL": "https://example.test/v1", "EMPTY_SECRET": "   ", "SET_VAR": "ok"},
         )
         self.assertEqual(expanded["base_url"], "https://example.test/v1")
+        self.assertEqual(expanded["headers"]["x-opencode-session"], "${RUN_SESSION_ID}")
         self.assertEqual(expanded["nested"][1]["kept"], "prefix-ok-suffix")
         self.assertEqual(missing, ["EMPTY_SECRET"])
-
-        # 写回时还原 ${ENV_VAR} 占位符，绝不把明文落盘
-        restored = restore_env_refs(expanded, refs)
-        self.assertEqual(restored["base_url"], "${LLM_BASE_URL}")
-        self.assertEqual(restored["nested"][0]["token"], "${EMPTY_SECRET}")
-        self.assertEqual(restored["nested"][1]["kept"], "prefix-${SET_VAR}-suffix")
 
     def test_locale_normalization_and_identical_zh_rendering(self) -> None:
         for variant in ("zh", "zh-CN", "zh_cn", "zh-Hans", "ZH-HANS-CN"):

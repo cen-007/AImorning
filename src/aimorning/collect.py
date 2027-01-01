@@ -34,20 +34,12 @@ from aimorning.registries import (
     SourceAdapterRegistry,
     default_trafilatura_extract,
 )
-from aimorning.sampling import (
-    LOW_QUALITY_CHECK_MAX_CHARS,
-    LOW_QUALITY_EXTRACT_MARKERS,
-    detect_low_quality_extract,
-)
 from aimorning.state import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
 __all__ = [
-    "LOW_QUALITY_CHECK_MAX_CHARS",
-    "LOW_QUALITY_EXTRACT_MARKERS",
     "SourceProbeResult",
-    "detect_low_quality_extract",
     "fetch_single_source",
     "probe_enrich_candidate",
     "render_validation_markdown",

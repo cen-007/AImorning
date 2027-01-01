@@ -1,9 +1,9 @@
 """Processing Profiles 加载器、强 Schema 校验与路径穿越防护（Python >=3.10）。
 
 设计契约：
-1. 每套 Profile 位于 profiles/<id>/，包含 profile.json、analysis.md、enrichment.md；
+1. 每套 Profile 位于 profiles/<id>/，纯粹服务 Pass 0 分桶路由与评分权重（profile.json + analysis.md）；
 2. profile.json 使用 Pydantic v2 extra="forbid" + frozen=True 强校验，权重和必须等于 1.0；
-3. 所有提示词文件加载强制校验 path.resolve().is_relative_to(profile_dir.resolve()) 防路径穿越；
+3. 提示词文件加载强制校验 path.resolve().is_relative_to(profile_dir.resolve()) 防路径穿越；
 4. resolve_profiles_dir() 优先基于包相对路径解析，不依赖 Path.cwd()（避开异目录运行找不到 Profile 的坑）。
 """
 
@@ -15,7 +15,6 @@ import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
@@ -62,35 +61,12 @@ class ScoreWeights(_StrictProfileModel):
         return (self.importance, self.first_handedness, self.novelty, self.relevance)
 
 
-class ProfileSamplingConfig(_StrictProfileModel):
-    max_chars: int = Field(default=3000, ge=200, le=20000)
-    strategy: Literal["head_middle_tail", "head_only"] = "head_middle_tail"
-
-
-class EnrichmentBlockSpec(_StrictProfileModel):
-    id: str = Field(min_length=1)
-    title: str = Field(min_length=1)
-    min_chars: int = Field(default=0, ge=0, le=2000)
-    max_chars: int = Field(default=160, ge=1, le=5000)
-    required: bool = True
-
-    @model_validator(mode="after")
-    def _check_bounds(self) -> EnrichmentBlockSpec:
-        if self.max_chars < self.min_chars:
-            raise ValueError(f"enrichment_block {self.id!r}: max_chars 必须 >= min_chars")
-        return self
-
-
 class ProfileSpec(_StrictProfileModel):
     id: str = Field(min_length=1)
     section: Section
     display_name: str = Field(min_length=1)
     default_weights: ScoreWeights
-    default_topic_dedup: bool = True
-    sampling: ProfileSamplingConfig = Field(default_factory=ProfileSamplingConfig)
-    enrichment_blocks: list[EnrichmentBlockSpec] = Field(min_length=1)
     analysis_prompt: str = Field(default="analysis.md", min_length=1)
-    enrichment_prompt: str = Field(default="enrichment.md", min_length=1)
 
     @field_validator("id")
     @classmethod
@@ -99,22 +75,14 @@ class ProfileSpec(_StrictProfileModel):
             raise ValueError(f"非法 profile id {v!r}，仅允许小写字母、数字和连字符")
         return v
 
-    @model_validator(mode="after")
-    def _check_unique_block_ids(self) -> ProfileSpec:
-        ids = [b.id for b in self.enrichment_blocks]
-        if len(ids) != len(set(ids)):
-            raise ValueError(f"profile {self.id!r} 的 enrichment_blocks 存在重复 id: {ids}")
-        return self
-
 
 @dataclass(frozen=True)
 class ProcessingProfile:
-    """已校验并附带安全加载提示词文本的运行时 Profile 对象。"""
+    """已校验并附带安全加载 Pass 0 评分提示词的运行时 Profile 对象。"""
 
     spec: ProfileSpec
     profile_dir: Path
     analysis_prompt_text: str
-    enrichment_prompt_text: str
 
     @property
     def id(self) -> str:
@@ -131,18 +99,6 @@ class ProcessingProfile:
     @property
     def default_weights(self) -> ScoreWeights:
         return self.spec.default_weights
-
-    @property
-    def default_topic_dedup(self) -> bool:
-        return self.spec.default_topic_dedup
-
-    @property
-    def sampling(self) -> ProfileSamplingConfig:
-        return self.spec.sampling
-
-    @property
-    def enrichment_blocks(self) -> list[EnrichmentBlockSpec]:
-        return self.spec.enrichment_blocks
 
 
 def resolve_profiles_dir(base_dir: Path | None = None) -> Path:
@@ -191,7 +147,7 @@ def load_profile_prompt(profile_dir: Path, relative_path: str) -> str:
 
 
 def load_profile(profile_dir: Path) -> ProcessingProfile:
-    """加载并强校验单个 Profile 目录（profile.json + analysis.md + enrichment.md）。"""
+    """加载并强校验单个 Profile 目录（profile.json + analysis.md）。"""
     resolved_dir = profile_dir.resolve()
     spec_path = resolved_dir / "profile.json"
     if not spec_path.is_file():
@@ -216,13 +172,11 @@ def load_profile(profile_dir: Path) -> ProcessingProfile:
         )
 
     analysis_text = load_profile_prompt(resolved_dir, spec.analysis_prompt)
-    enrichment_text = load_profile_prompt(resolved_dir, spec.enrichment_prompt)
 
     return ProcessingProfile(
         spec=spec,
         profile_dir=resolved_dir,
         analysis_prompt_text=analysis_text,
-        enrichment_prompt_text=enrichment_text,
     )
 
 
